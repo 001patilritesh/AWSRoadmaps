@@ -10,7 +10,7 @@ export default function RegisterPage() {
     <Card>
       <CardHeader>
         <CardTitle className="text-xl">Create your account</CardTitle>
-        <CardDescription>Track every application in one place.</CardDescription>
+        <CardDescription>Follow your path to AWS certification.</CardDescription>
       </CardHeader>
       <CardContent>
         <RegisterForm />

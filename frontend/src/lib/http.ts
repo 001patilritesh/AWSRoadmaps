@@ -110,7 +110,7 @@ export function http<T>(path: string, init?: RequestInit): Promise<T> {
   return request<T>(`${API_BASE}${path}`, init);
 }
 
-/** Download a file from a backend resource API, e.g. `httpBlob("/users/me/resume/file")`. */
+/** Download a file from a backend resource API, e.g. `httpBlob("/users/me/export")`. */
 export async function httpBlob(path: string, init?: RequestInit): Promise<Blob> {
   const res = await send(`${API_BASE}${path}`, init);
   return res.blob();
