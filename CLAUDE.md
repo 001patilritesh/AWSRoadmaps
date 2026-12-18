@@ -1,0 +1,37 @@
+# AWS Roadmaps — instructions for AI agents and contributors
+
+A website with step-by-step roadmaps to AWS certifications. Read and follow these before writing code:
+
+- @docs/architecture.md — service template, layer rules, SOLID, design patterns, API conventions
+- @docs/code-quality.md — naming, typing, testing, tooling, PR checklist
+- Active work: docs/plans/auth-service.md (JWT auth, phased) and docs/adr/
+
+Key rules (summary — the docs are authoritative):
+
+1. Each backend service lives in `services/<name>/` (today: `auth`, `email`; next: `roadmaps`) and has its own
+   `.venv`, `.env`, database + role, Alembic history and tests. Services never touch another service's database.
+2. Features live in `services/<name>/app/modules/<feature>/` as `router → service → repository`.
+   Routers hold no business logic; services never import FastAPI or build SQL; repositories never commit.
+3. Services depend on `typing.Protocol` abstractions; wire concrete classes in `dependencies.py`.
+4. Raise domain errors from `app.core.errors`; never `HTTPException` outside routers/handlers.
+5. Frontend features live in `frontend/src/features/<feature>/`; all HTTP goes through `src/lib/http.ts`;
+   UI primitives come from shadcn/ui (`src/components/ui`). The browser never sees tokens (httpOnly cookies via the BFF).
+6. Introduce a design pattern only when a requirement needs it, and name it in code.
+7. Schema changes only via Alembic migrations.
+8. Every change ships with tests; run `powershell -ExecutionPolicy Bypass -File scripts\check.ps1` before finishing.
+9. Changing a convention means updating the doc **and** adding an ADR in `docs/adr/`.
+10. Never commit secrets: `.env` files and `services/auth/keys/` (JWT signing keys) are git-ignored.
+
+Environment notes:
+
+- Python 3.15 venv per service: `services\<name>\.venv`. Node is managed by nvm-windows (`E:\nvm`, active at `E:\nodejs`).
+- Local PostgreSQL 17 service `postgresql-x64-17`. Database `roadmaps_auth` (role `roadmaps_auth`).
+  `db\setup_db.ps1` provisions every service from its `.env` (asks for the `postgres` password).
+- Ports (own range, so AutoJobApplyer can run at the same time): frontend 3100, auth-service 8101,
+  email-service 8102, roadmaps-service 8103 (planned). See `.claude/launch.json`. ADR 0007.
+- `scripts\dev.ps1` starts the whole project in the background and waits for health checks
+  (`-Status`, `-Stop`, `-Restart`, `-Only <names>`; logs in `.dev\logs\`).
+- The email service has no database; it sends via Gmail SMTP when `EMAIL_BACKEND=smtp` (app password in
+  `services/email/.env`, set by the user), otherwise prints emails, including the 6-digit codes, to its log (`console`).
+- Rate limits on login, sign-up and codes are per IP and in memory (`services/auth/app/api/rate_limits.py`);
+  `RATE_LIMITS_ENABLED=false` turns them off locally.

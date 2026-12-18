@@ -1,0 +1,46 @@
+/*
+ * Short, CSS-only animations (ADR 0016). Use them as `motion-safe:animate-…`, so they are off for
+ * users who prefer reduced motion.
+ */
+@theme {
+  /* A page or card arriving. */
+  --animate-rise: rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  /* A list or table row arriving: from above, as from below it would flash a scrollbar. */
+  --animate-drop: drop 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  /* The bell, when a notification arrives. */
+  --animate-ring: ring 700ms ease-in-out;
+  /* The unread counter. */
+  --animate-pop: pop 320ms cubic-bezier(0.3, 1.6, 0.6, 1);
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(0.5rem);
+    }
+  }
+  @keyframes drop {
+    from {
+      opacity: 0;
+      transform: translateY(-0.5rem);
+    }
+  }
+  @keyframes ring {
+    20% {
+      transform: rotate(16deg);
+    }
+    40% {
+      transform: rotate(-13deg);
+    }
+    60% {
+      transform: rotate(8deg);
+    }
+    80% {
+      transform: rotate(-5deg);
+    }
+  }
+  @keyframes pop {
+    from {
+      transform: scale(0);
+    }
+  }
+}

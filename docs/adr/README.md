@@ -1,0 +1,18 @@
+# Architecture Decision Records
+
+An ADR captures one significant decision: the context, the choice, and its consequences.
+Write one when you change something in [architecture.md](../architecture.md) or
+[code-quality.md](../code-quality.md), add a service, pick a technology, or deviate from the template.
+
+- File name: `NNNN-short-title.md` (next free number), copied from [`template.md`](template.md).
+- Status: `Proposed` → `Accepted` → (`Superseded by NNNN` | `Deprecated`). Never delete an ADR.
+
+| # | Title | Status |
+|---|-------|--------|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-layered-service-template.md) | Layered, feature-sliced service template | Accepted |
+| [0003](0003-tech-stack.md) | Core tech stack | Accepted |
+| [0004](0004-jwt-auth-architecture.md) | JWT authentication architecture | Accepted |
+| [0005](0005-email-service.md) | Email service and one-time codes | Accepted |
+| [0006](0006-green-apple-style-theme.md) | Green, Apple-style theme in tokens and one skin stylesheet | Accepted |
+| [0007](0007-adopt-autojobapplyer-template.md) | Start from the AutoJobApplyer template, on its own ports | Accepted |

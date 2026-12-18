@@ -1,0 +1,41 @@
+import type { NextConfig } from "next";
+
+// Backend service origins (server-side only). The browser only ever talks to Next.js (BFF):
+// - Bearer-protected resource APIs are forwarded with the rewrites below; src/proxy.ts attaches
+//   the user's access token from its httpOnly cookie.
+// - The auth service's token endpoints (/auth/*) are called only from the route handlers in
+//   src/app/api/auth/*, which keep tokens in cookies. Only its signed-in resources
+//   (/users, /auth/sessions, /auth/password/change) are rewritten.
+const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL ?? "http://127.0.0.1:8101";
+
+const nextConfig: NextConfig = {
+  // The dev badge covers the account button and the phone tab bar; error overlays still show.
+  devIndicators: false,
+  cacheComponents: true,
+  partialPrefetching: true,
+  turbopack: {
+    rules: {
+      "*.css": {
+        loaders: ["@tailwindcss/turbopack"],
+        as: "*.css",
+      },
+    },
+  },
+  async rewrites() {
+    return [
+      { source: "/api/v1/users/:path*", destination: `${AUTH_SERVICE_URL}/api/v1/users/:path*` },
+      // Signed-in account APIs on the auth service (Bearer-protected, no tokens in responses).
+      { source: "/api/v1/auth/sessions", destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions` },
+      {
+        source: "/api/v1/auth/sessions/:path*",
+        destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions/:path*`,
+      },
+      {
+        source: "/api/v1/auth/password/change",
+        destination: `${AUTH_SERVICE_URL}/api/v1/auth/password/change`,
+      },
+    ];
+  },
+};
+
+export default nextConfig;

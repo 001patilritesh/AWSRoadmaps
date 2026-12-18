@@ -1,0 +1,156 @@
+/*
+ * The Apple-style look of the shadcn/ui primitives (ADR 0013).
+ *
+ * src/components/ui stays identical to upstream, so shape and material are set here through the
+ * `data-slot` attributes the primitives expose. Colors come from the tokens in globals.css.
+ * The `skin` layer comes after Tailwind's `utilities`, so it wins over the primitives' own classes:
+ * set only what call sites never override (no widths, no input padding).
+ */
+
+/** Translucent floating material: sidebar, tab bar, sign-in panel. */
+@utility glass {
+  background-color: var(--sidebar);
+  box-shadow:
+    inset 0 0 0 1px var(--sidebar-border),
+    var(--float-shadow);
+  backdrop-filter: blur(28px) saturate(180%);
+
+  @media (prefers-reduced-transparency: reduce) {
+    background-color: var(--card);
+    backdrop-filter: none;
+  }
+}
+
+@layer skin {
+  /* Buttons: capsules that press in. `.group\/button` also matches links using buttonVariants(). */
+  .group\/button {
+    border-radius: 9999px;
+
+    &.h-8 {
+      height: 2.25rem;
+      padding-inline: 1rem;
+    }
+    &.h-7 {
+      padding-inline: 0.75rem;
+    }
+    &.size-8 {
+      width: 2.25rem;
+      height: 2.25rem;
+    }
+    &:active:not([aria-haspopup]) {
+      translate: none;
+      scale: 0.97;
+    }
+  }
+
+  [data-slot="card"] {
+    --card-spacing: 1.375rem;
+    border-radius: 1.375rem;
+    box-shadow: var(--surface-shadow);
+  }
+  [data-slot="card-title"] {
+    font-size: 1.1875rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+
+  /* Fields: softly filled wells. */
+  [data-slot="input"],
+  [data-slot="select-trigger"],
+  [data-slot="textarea"] {
+    border-radius: var(--radius);
+    background-color: color-mix(in oklab, var(--muted) 60%, transparent);
+  }
+  [data-slot="input"],
+  [data-slot="select-trigger"][data-size="default"] {
+    height: 2.25rem;
+  }
+  [data-slot="input-otp-slot"] {
+    width: 2.75rem;
+    height: 3rem;
+    font-size: 1.25rem;
+    font-weight: 600;
+  }
+
+  /* Menus and dialogs. */
+  [data-slot="select-content"],
+  [data-slot="popover-content"],
+  [data-slot="dropdown-menu-content"] {
+    border-radius: 0.875rem;
+    background-color: color-mix(in oklab, var(--popover) 82%, transparent);
+    box-shadow:
+      0 0 0 1px var(--border),
+      var(--float-shadow);
+    backdrop-filter: blur(28px) saturate(180%);
+  }
+  [data-slot="select-item"],
+  [data-slot="dropdown-menu-item"],
+  [data-slot="dropdown-menu-radio-item"] {
+    border-radius: 0.5rem;
+    padding-block: 0.375rem;
+    padding-inline-start: 0.5rem;
+  }
+  [data-slot="alert-dialog-content"] {
+    border-radius: 1.375rem;
+    box-shadow: var(--float-shadow);
+  }
+  [data-slot="alert-dialog-footer"] {
+    border-top: 0;
+    border-radius: 0 0 1.375rem 1.375rem;
+    background-color: transparent;
+  }
+
+  /* Tables: quiet headers and hairline rows, aligned with the card's text. */
+  [data-slot="table-head"] {
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  [data-slot="table-cell"] {
+    padding-block: 0.75rem;
+  }
+  [data-slot="table-row"] :is(th, td):first-child {
+    padding-inline-start: 0.25rem;
+  }
+
+  /* Switches: a white knob that stands out from the track, on or off, in both themes. */
+  [data-slot="switch"][data-unchecked] {
+    background-color: color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+  }
+  [data-slot="switch"] [data-slot="switch-thumb"] {
+    background-color: oklch(1 0 0);
+    box-shadow: 0 1px 2px oklch(0 0 0 / 25%);
+  }
+
+  /* File fields: keep the browser's button off the file name. */
+  [data-slot="input"]::file-selector-button {
+    margin-inline-end: 0.625rem;
+  }
+
+  /* Tabs: a segmented control. */
+  [data-slot="tabs-list"] {
+    border-radius: 0.875rem;
+  }
+  [data-slot="tabs-trigger"] {
+    border-radius: 0.6875rem;
+  }
+
+  [data-slot="badge"] {
+    height: 1.625rem;
+    padding-inline-start: 0.625rem;
+  }
+  [data-slot="progress-track"] {
+    height: 0.5rem;
+  }
+
+  .cn-toast[data-sonner-toast] {
+    border-radius: 1.125rem;
+    box-shadow: var(--float-shadow);
+
+    &[data-type="success"] [data-icon] {
+      color: var(--primary);
+    }
+    &[data-type="error"] [data-icon] {
+      color: var(--destructive);
+    }
+  }
+}

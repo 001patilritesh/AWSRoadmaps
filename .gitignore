@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+# JWT signing keys and any other private key material
+keys/
+*.pem
+*.key
+
+# Node / Next.js (frontend has its own .gitignore too)
+node_modules/
+.next/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local dev runtime state (scripts/dev.ps1: logs and pid files)
+.dev/

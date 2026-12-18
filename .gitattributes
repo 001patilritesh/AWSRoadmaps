@@ -1,0 +1,10 @@
+# Keep line endings consistent with .editorconfig, regardless of local core.autocrlf
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.ico binary
+*.png binary
+*.jpg binary
+*.woff2 binary

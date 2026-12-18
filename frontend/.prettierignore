@@ -1,0 +1,6 @@
+.next
+node_modules
+package-lock.json
+next-env.d.ts
+# shadcn/ui primitives are generated; keep them identical to upstream for easy updates
+src/components/ui
