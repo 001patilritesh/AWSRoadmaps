@@ -1,11 +1,15 @@
 import { ArrowLeftIcon, ExternalLinkIcon } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
 
 import type { Roadmap } from "../schema";
 
-/** A slim bar above the canvas: the exam, its domains and weights, and the official page. */
+/**
+ * A slim bar above the canvas: the badge and exam, its domains and weights, and the official
+ * page. The exam code wears the certification's theme color.
+ */
 export function RoadmapHeader({ roadmap }: { roadmap: Roadmap }) {
   return (
     <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b bg-background/60 px-4 py-4 backdrop-blur md:px-6">
@@ -17,12 +21,22 @@ export function RoadmapHeader({ roadmap }: { roadmap: Roadmap }) {
         >
           <ArrowLeftIcon className="size-4" />
         </Link>
+        <Image
+          src={`/cert-badges/${roadmap.badge}`}
+          alt=""
+          width={44}
+          height={44}
+          unoptimized
+          className="shrink-0 max-sm:hidden"
+        />
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="truncate text-lg font-bold tracking-tight md:text-xl">{roadmap.name}</h1>
-            <Badge>{roadmap.code}</Badge>
+            <Badge className="text-white" style={{ backgroundColor: roadmap.theme.color }}>
+              {roadmap.code}
+            </Badge>
           </div>
-          <p className="truncate text-sm text-muted-foreground">{roadmap.summary}</p>
+          <p className="line-clamp-2 text-sm text-muted-foreground">{roadmap.summary}</p>
         </div>
       </div>
       <ul aria-label="Exam domains" className="flex flex-wrap gap-1.5">

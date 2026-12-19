@@ -5,6 +5,8 @@
   "level": "associate",
   "summary": "Develop, test, deploy and debug applications on AWS, including with AI-assisted tools. Learn the stages top to bottom: each one builds on the ones above it.",
   "examGuideUrl": "https://aws.amazon.com/certification/certified-developer-associate/",
+  "badge": "dva-c03.png",
+  "theme": { "color": "#2025D6", "accent": "#3C92F9" },
   "exam": { "questions": 65, "scoredQuestions": 50, "passingScore": 720 },
   "domains": [
     { "id": "d1", "name": "Development with AWS Services", "weight": 30 },

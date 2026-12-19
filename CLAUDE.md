@@ -37,4 +37,5 @@ Environment notes:
   `RATE_LIMITS_ENABLED=false` turns them off locally.
 - Roadmaps are JSON, one file per certification: `frontend/src/features/roadmaps/data/<id>.json` (shape in `schema.ts`,
   listed in `registry.ts`), drawn at `/roadmaps/<id>`. Service icons go in `frontend/public/aws-icons/<icon>.svg`
-  (official AWS Architecture Icons; missing ones show initials). ADR 0008.
+  (official AWS Architecture Icons; missing ones show initials). Each file names its certification `badge`
+  (`frontend/public/cert-badges/<file>`, the root of the tree) and `theme` colors taken from it. ADR 0008, 0010.

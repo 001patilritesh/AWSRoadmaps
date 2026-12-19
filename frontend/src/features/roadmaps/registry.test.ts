@@ -41,6 +41,8 @@ describe("roadmapSchema", () => {
     level: "associate",
     summary: "s",
     examGuideUrl: "https://example.com",
+    badge: "x.png",
+    theme: { color: "#2025D6", accent: "#3C92F9" },
     domains: [{ id: "d1", name: "D", weight: 100 }],
     categories: { compute: { label: "Compute", color: "#ED7100" } },
     stages: [
@@ -57,6 +59,19 @@ describe("roadmapSchema", () => {
 
   it("accepts a valid file", () => {
     expect(roadmapSchema.safeParse(valid).success).toBe(true);
+  });
+
+  it("rejects a badge that is not a .png or .svg file name, and colors that are not #RRGGBB", () => {
+    const result = roadmapSchema.safeParse({
+      ...valid,
+      badge: "../x.gif",
+      theme: { color: "blue", accent: "#3C92F9" },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((i) => i.path.join("."))).toEqual(
+      expect.arrayContaining(["badge", "theme.color"]),
+    );
   });
 
   it("rejects unknown categories, unknown domains and repeated services", () => {

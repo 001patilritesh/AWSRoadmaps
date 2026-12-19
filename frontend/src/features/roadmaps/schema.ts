@@ -36,6 +36,18 @@ export const roadmapSchema = z
     level: z.enum(["foundational", "associate", "professional", "specialty"]),
     summary: z.string().min(1),
     examGuideUrl: z.url(),
+    /**
+     * The official certification badge, a file in public/cert-badges/ (e.g. "dva-c03.png"). It
+     * sits at the root of the roadmap, and every stage hangs from it.
+     */
+    badge: z.string().regex(/^[a-z0-9-]+\.(png|svg)$/, "a .png or .svg file name"),
+    /** Colors taken from the badge, so each certification's roadmap wears its own theme. */
+    theme: z.object({
+      /** The badge face: stage milestones and the spine. */
+      color: hexColor,
+      /** The badge rim: highlights and the glow around the badge. */
+      accent: hexColor,
+    }),
     exam: z
       .object({
         questions: z.number().int().positive(),
