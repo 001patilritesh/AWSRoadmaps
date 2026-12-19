@@ -12,7 +12,7 @@ import type { Roadmap } from "../schema";
  */
 export function RoadmapHeader({ roadmap }: { roadmap: Roadmap }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b bg-background/60 px-4 py-4 backdrop-blur md:px-6">
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 border-b bg-background/60 px-4 py-3 backdrop-blur md:px-6 md:py-4">
       <div className="flex min-w-0 items-center gap-3">
         <Link
           href="/roadmaps"
@@ -31,17 +31,25 @@ export function RoadmapHeader({ roadmap }: { roadmap: Roadmap }) {
         />
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h1 className="truncate text-lg font-bold tracking-tight md:text-xl">{roadmap.name}</h1>
-            <Badge className="text-white" style={{ backgroundColor: roadmap.theme.color }}>
+            <h1 className="text-base leading-tight font-bold tracking-tight max-sm:line-clamp-2 sm:truncate md:text-xl">
+              {roadmap.name}
+            </h1>
+            <Badge className="shrink-0 text-white" style={{ backgroundColor: roadmap.theme.color }}>
               {roadmap.code}
             </Badge>
           </div>
-          <p className="line-clamp-2 text-sm text-muted-foreground">{roadmap.summary}</p>
+          <p className="line-clamp-2 text-sm text-muted-foreground max-sm:hidden">
+            {roadmap.summary}
+          </p>
         </div>
       </div>
-      <ul aria-label="Exam domains" className="flex flex-wrap gap-1.5">
+      {/* One row that scrolls sideways on a phone, beside the exam link, so the canvas keeps the screen. */}
+      <ul
+        aria-label="Exam domains"
+        className="flex [scrollbar-width:none] gap-1.5 max-sm:min-w-0 max-sm:flex-1 max-sm:basis-0 max-sm:overflow-x-auto sm:flex-wrap"
+      >
         {roadmap.domains.map((domain) => (
-          <li key={domain.id}>
+          <li key={domain.id} className="shrink-0">
             <Badge variant="outline">
               {domain.name} · {domain.weight}%
             </Badge>
@@ -52,9 +60,10 @@ export function RoadmapHeader({ roadmap }: { roadmap: Roadmap }) {
         href={roadmap.examGuideUrl}
         target="_blank"
         rel="noreferrer"
-        className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+        className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline max-sm:size-9 max-sm:shrink-0 max-sm:justify-center max-sm:rounded-full max-sm:border"
       >
-        Official exam page <ExternalLinkIcon className="size-3.5" />
+        <span className="max-sm:sr-only">Official exam page</span>{" "}
+        <ExternalLinkIcon className="size-3.5" />
       </a>
     </div>
   );

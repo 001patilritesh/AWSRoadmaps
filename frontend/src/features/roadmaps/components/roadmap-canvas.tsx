@@ -15,7 +15,7 @@ import { cn } from "cn";
 
 import { Button } from "@/components/ui/button";
 
-import { layoutRoadmap, type Edge } from "../layout";
+import { columnsFor, layoutRoadmap, type Edge } from "../layout";
 import type { Roadmap, RoadmapService } from "../schema";
 import { clampZoom, fitZoom, ZOOM_STEP } from "../zoom";
 
@@ -38,7 +38,9 @@ const TOP_MARGIN = 8;
  */
 export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
-  const layout = useMemo(() => layoutRoadmap(roadmap, closed), [roadmap, closed]);
+  const [viewportWidth, setViewportWidth] = useState<number | null>(null);
+  const columns = viewportWidth === null ? 2 : columnsFor(viewportWidth);
+  const layout = useMemo(() => layoutRoadmap(roadmap, closed, columns), [roadmap, closed, columns]);
   const allStageIds = useMemo(() => roadmap.stages.map((s) => s.id), [roadmap]);
   const icons = useMemo(() => new Set(availableIcons), [availableIcons]);
   const servicesById = useMemo(
@@ -62,7 +64,17 @@ export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
     setView({ x: (width - layout.width * zoom) / 2, y: TOP_MARGIN, zoom });
   }
 
-  useEffect(fit, [layout.width]); // fit again only when the tree itself changes width
+  // Follow the viewport's width, so a phone gets the narrow tree and turning it re-fits.
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setViewportWidth(element.clientWidth));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // Fit again only when the tree or the viewport changes width, not when a stage opens.
+  useEffect(fit, [layout.width, viewportWidth]);
 
   function toggleStage(stageId: string) {
     setClosed((current) => {

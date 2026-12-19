@@ -3,18 +3,27 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { BADGE_ID, CANVAS_WIDTH, GAP, layoutRoadmap, PER_ROW, type Box } from "./layout";
+import {
+  BADGE_ID,
+  canvasWidth,
+  columnsFor,
+  GAP,
+  layoutRoadmap,
+  perRow,
+  type Box,
+  type Columns,
+} from "./layout";
 import { findRoadmap, ROADMAPS } from "./registry";
 
 const roadmap = findRoadmap("dva-c03")!; // the file ships with the app
-const middle = CANVAS_WIDTH / 2;
 
 function overlaps(a: Box, b: Box): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
-describe("layoutRoadmap", () => {
-  const layout = layoutRoadmap(roadmap);
+describe.each<Columns>([2, 1])("layoutRoadmap with %i column(s) a side", (columns) => {
+  const layout = layoutRoadmap(roadmap, new Set(), columns);
+  const middle = canvasWidth(columns) / 2;
   const boxes = [
     layout.badge,
     ...layout.stages.map((s) => s.box),
@@ -58,12 +67,12 @@ describe("layoutRoadmap", () => {
     }
   });
 
-  it("puts at most four services in a row, below their stage", () => {
+  it("puts at most one card per column in a row, below their stage", () => {
     const rows = new Map<number, number>();
     for (const { box } of layout.services) rows.set(box.y, (rows.get(box.y) ?? 0) + 1);
     const stageBottom = new Map(layout.stages.map((s) => [s.stageId, s.box.y + s.box.height]));
 
-    expect(Math.max(...rows.values())).toBeLessThanOrEqual(PER_ROW);
+    expect(Math.max(...rows.values())).toBeLessThanOrEqual(perRow(columns));
     for (const s of layout.services)
       expect(s.box.y).toBeGreaterThan(stageBottom.get(s.stageId) ?? 0);
   });
@@ -76,6 +85,24 @@ describe("layoutRoadmap", () => {
       const drop = drops.find((e) => e.serviceId === serviceId);
       expect(drop?.path).toMatch(new RegExp(`^M ${box.x + box.width / 2} \\S+ V ${box.y}$`));
     }
+  });
+});
+
+describe("columnsFor", () => {
+  it("uses one column a side on a phone and two on a laptop", () => {
+    expect(columnsFor(375)).toBe(1);
+    expect(columnsFor(1024)).toBe(2);
+  });
+});
+
+describe("layoutRoadmap on a narrow screen", () => {
+  it("is narrower than the wide layout and taller, with the same cards", () => {
+    const wide = layoutRoadmap(roadmap);
+    const narrow = layoutRoadmap(roadmap, new Set(), 1);
+
+    expect(narrow.width).toBeLessThan(wide.width / 1.8);
+    expect(narrow.height).toBeGreaterThan(wide.height);
+    expect(narrow.services.map((s) => s.serviceId)).toEqual(wide.services.map((s) => s.serviceId));
   });
 });
 
