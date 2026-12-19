@@ -35,3 +35,6 @@ Environment notes:
   `services/email/.env`, set by the user), otherwise prints emails, including the 6-digit codes, to its log (`console`).
 - Rate limits on login, sign-up and codes are per IP and in memory (`services/auth/app/api/rate_limits.py`);
   `RATE_LIMITS_ENABLED=false` turns them off locally.
+- Roadmaps are JSON, one file per certification: `frontend/src/features/roadmaps/data/<id>.json` (shape in `schema.ts`,
+  listed in `registry.ts`), drawn at `/roadmaps/<id>`. Service icons go in `frontend/public/aws-icons/<icon>.svg`
+  (official AWS Architecture Icons; missing ones show initials). ADR 0008.

@@ -1,4 +1,4 @@
-import { HomeIcon, UserRoundIcon, type LucideIcon } from "lucide-react";
+import { HomeIcon, MapIcon, UserRoundIcon, type LucideIcon } from "lucide-react";
 
 export type NavItem = {
   href: string;
@@ -11,6 +11,7 @@ export type NavItem = {
 /** The sidebar's pages, in display order. Add a page here to put it in the menu. */
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", icon: HomeIcon },
+  { href: "/roadmaps", label: "Roadmaps", shortLabel: "Maps", icon: MapIcon },
   { href: "/account", label: "Account", shortLabel: "Me", icon: UserRoundIcon },
 ];
 

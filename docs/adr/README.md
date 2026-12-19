@@ -16,3 +16,4 @@ Write one when you change something in [architecture.md](../architecture.md) or
 | [0005](0005-email-service.md) | Email service and one-time codes | Accepted |
 | [0006](0006-green-apple-style-theme.md) | Green, Apple-style theme in tokens and one skin stylesheet | Accepted |
 | [0007](0007-adopt-autojobapplyer-template.md) | Start from the AutoJobApplyer template, on its own ports | Accepted |
+| [0008](0008-roadmaps-as-json-files.md) | Certification roadmaps are JSON files, drawn as a tree on a canvas | Accepted |

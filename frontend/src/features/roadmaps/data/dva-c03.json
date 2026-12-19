@@ -1,0 +1,599 @@
+{
+  "id": "dva-c03",
+  "code": "DVA-C03",
+  "name": "AWS Certified Developer - Associate",
+  "level": "associate",
+  "summary": "Develop, test, deploy and debug applications on AWS, including with AI-assisted tools. Learn the stages top to bottom: each one builds on the ones above it.",
+  "examGuideUrl": "https://aws.amazon.com/certification/certified-developer-associate/",
+  "exam": { "questions": 65, "scoredQuestions": 50, "passingScore": 720 },
+  "domains": [
+    { "id": "d1", "name": "Development with AWS Services", "weight": 30 },
+    { "id": "d2", "name": "Security", "weight": 26 },
+    { "id": "d3", "name": "Testing and Deployment", "weight": 22 },
+    { "id": "d4", "name": "Troubleshooting and Optimization", "weight": 22 }
+  ],
+  "categories": {
+    "security": { "label": "Security, Identity and Compliance", "color": "#DD344C" },
+    "compute": { "label": "Compute", "color": "#ED7100" },
+    "containers": { "label": "Containers", "color": "#F58536" },
+    "storage": { "label": "Storage", "color": "#7AA116" },
+    "database": { "label": "Database", "color": "#C925D1" },
+    "networking": { "label": "Networking and Content Delivery", "color": "#8C4FFF" },
+    "integration": { "label": "Application Integration", "color": "#E7157B" },
+    "analytics": { "label": "Analytics", "color": "#4D72F3" },
+    "devtools": { "label": "Developer Tools", "color": "#3F8624" },
+    "management": { "label": "Management and Governance", "color": "#B0084D" },
+    "ai": { "label": "Machine Learning and AI", "color": "#01A88D" }
+  },
+  "stages": [
+    {
+      "id": "foundations",
+      "title": "Foundations: identity and access",
+      "summary": "Every AWS call is signed and authorized. Learn who can do what before you build anything.",
+      "services": [
+        {
+          "id": "iam",
+          "name": "AWS IAM",
+          "category": "security",
+          "icon": "iam",
+          "domains": ["d2"],
+          "why": "Users, roles and policies decide every permission your code has.",
+          "topics": ["Policies and principals", "Roles for services", "Least privilege", "MFA"]
+        },
+        {
+          "id": "sts",
+          "name": "AWS STS",
+          "category": "security",
+          "icon": "sts",
+          "domains": ["d2"],
+          "why": "Temporary credentials: assuming roles and identity federation.",
+          "topics": ["AssumeRole", "Federation", "Session tokens"]
+        },
+        {
+          "id": "cli",
+          "name": "AWS CLI and SDKs",
+          "category": "management",
+          "icon": "cli",
+          "domains": ["d1", "d2"],
+          "why": "How your code and terminal talk to AWS APIs, with signed requests.",
+          "topics": ["Credential chain", "Profiles", "Retries with backoff", "Pagination"]
+        },
+        {
+          "id": "cloudshell",
+          "name": "AWS CloudShell",
+          "category": "devtools",
+          "icon": "cloudshell",
+          "domains": ["d1"],
+          "why": "A ready-made shell in the console to try commands safely.",
+          "topics": ["Preinstalled CLI", "Persistent home folder"]
+        }
+      ]
+    },
+    {
+      "id": "core",
+      "title": "Core infrastructure",
+      "summary": "Where applications run and keep their files, and how traffic reaches them.",
+      "services": [
+        {
+          "id": "s3",
+          "name": "Amazon S3",
+          "category": "storage",
+          "icon": "s3",
+          "domains": ["d1", "d2"],
+          "why": "The storage service almost every exam scenario touches.",
+          "topics": [
+            "Presigned URLs",
+            "Lifecycle policies",
+            "Event notifications",
+            "Encryption options"
+          ]
+        },
+        {
+          "id": "ec2",
+          "name": "Amazon EC2",
+          "category": "compute",
+          "icon": "ec2",
+          "domains": ["d1", "d4"],
+          "why": "Virtual servers, instance roles and Auto Scaling.",
+          "topics": ["Instance profiles", "User data", "Auto Scaling"]
+        },
+        {
+          "id": "vpc",
+          "name": "Amazon VPC",
+          "category": "networking",
+          "icon": "vpc",
+          "domains": ["d1", "d2"],
+          "why": "Private networks: needed to connect Lambda and databases privately.",
+          "topics": ["Subnets", "Security groups", "VPC endpoints"]
+        },
+        {
+          "id": "elb",
+          "name": "Elastic Load Balancing",
+          "category": "networking",
+          "icon": "elb",
+          "domains": ["d4"],
+          "why": "Spreads traffic and runs health checks for your app.",
+          "topics": ["ALB vs NLB", "Health checks", "Target groups"]
+        },
+        {
+          "id": "route53",
+          "name": "Amazon Route 53",
+          "category": "networking",
+          "icon": "route53",
+          "domains": ["d3"],
+          "why": "DNS and custom domains for your APIs and sites.",
+          "topics": ["Record types", "Alias records", "Routing policies"]
+        },
+        {
+          "id": "ebs-efs",
+          "name": "Amazon EBS and EFS",
+          "category": "storage",
+          "icon": "ebs",
+          "domains": ["d1"],
+          "why": "Block and shared file storage for servers and containers.",
+          "topics": ["Volumes and snapshots", "Shared file systems"]
+        },
+        {
+          "id": "glacier",
+          "name": "Amazon S3 Glacier",
+          "category": "storage",
+          "icon": "glacier",
+          "domains": ["d1"],
+          "why": "Archive storage that lifecycle rules move old data into.",
+          "topics": ["Storage classes", "Retrieval options"]
+        }
+      ]
+    },
+    {
+      "id": "data",
+      "title": "Data stores and caching",
+      "summary": "Pick the store that fits the access pattern, then cache what is read most.",
+      "services": [
+        {
+          "id": "dynamodb",
+          "name": "Amazon DynamoDB",
+          "category": "database",
+          "icon": "dynamodb",
+          "domains": ["d1", "d4"],
+          "why": "The most tested database: keys, indexes, consistency and streams.",
+          "topics": [
+            "Partition and sort keys",
+            "GSI and LSI",
+            "Query vs Scan",
+            "Strong vs eventual reads",
+            "TTL",
+            "Streams",
+            "DAX"
+          ]
+        },
+        {
+          "id": "rds",
+          "name": "Amazon RDS and Aurora",
+          "category": "database",
+          "icon": "rds",
+          "domains": ["d1"],
+          "why": "Relational databases when you need SQL and joins.",
+          "topics": ["Read replicas", "Connection pooling", "Aurora vs RDS"]
+        },
+        {
+          "id": "elasticache",
+          "name": "Amazon ElastiCache",
+          "category": "database",
+          "icon": "elasticache",
+          "domains": ["d1", "d4"],
+          "why": "In-memory caching to take load off databases.",
+          "topics": ["Lazy loading", "Write-through", "TTL", "Redis vs Memcached"]
+        }
+      ]
+    },
+    {
+      "id": "serverless",
+      "title": "Serverless applications",
+      "summary": "The heart of the exam: functions, APIs and workflows without servers.",
+      "services": [
+        {
+          "id": "lambda",
+          "name": "AWS Lambda",
+          "category": "compute",
+          "icon": "lambda",
+          "domains": ["d1", "d3", "d4"],
+          "why": "Configuration, event sources, errors, packaging and concurrency.",
+          "topics": [
+            "Memory, timeout, concurrency",
+            "Layers and extensions",
+            "Destinations and DLQs",
+            "Event source mappings",
+            "Aliases and versions",
+            "VPC access"
+          ]
+        },
+        {
+          "id": "apigateway",
+          "name": "Amazon API Gateway",
+          "category": "networking",
+          "icon": "apigateway",
+          "domains": ["d1", "d3"],
+          "why": "Builds the HTTP front door for Lambda and other backends.",
+          "topics": [
+            "Stages and stage variables",
+            "Request validation and mapping",
+            "Mock integrations",
+            "Authorizers",
+            "Caching and throttling"
+          ]
+        },
+        {
+          "id": "stepfunctions",
+          "name": "AWS Step Functions",
+          "category": "integration",
+          "icon": "stepfunctions",
+          "domains": ["d1"],
+          "why": "Coordinates several steps with retries and error handling.",
+          "topics": ["Standard vs Express", "Retry and Catch", "Task states"]
+        }
+      ]
+    },
+    {
+      "id": "integration",
+      "title": "Messaging, events and streams",
+      "summary": "Decouple components and choose between synchronous and asynchronous patterns.",
+      "services": [
+        {
+          "id": "sqs",
+          "name": "Amazon SQS",
+          "category": "integration",
+          "icon": "sqs",
+          "domains": ["d1", "d4"],
+          "why": "Queues for asynchronous, decoupled processing.",
+          "topics": ["Standard vs FIFO", "Visibility timeout", "Dead-letter queues", "Long polling"]
+        },
+        {
+          "id": "sns",
+          "name": "Amazon SNS",
+          "category": "integration",
+          "icon": "sns",
+          "domains": ["d1", "d4"],
+          "why": "Publish and subscribe, and fan-out to many queues.",
+          "topics": ["Fan-out with SQS", "Message filtering", "Alerts"]
+        },
+        {
+          "id": "eventbridge",
+          "name": "Amazon EventBridge",
+          "category": "integration",
+          "icon": "eventbridge",
+          "domains": ["d1"],
+          "why": "Event-driven workflows with rules that route events.",
+          "topics": ["Event buses", "Rules and patterns", "Schedules"]
+        },
+        {
+          "id": "kinesis",
+          "name": "Amazon Kinesis",
+          "category": "analytics",
+          "icon": "kinesis",
+          "domains": ["d1"],
+          "why": "Real-time streaming data.",
+          "topics": ["Shards", "Partition keys", "Consumers"]
+        },
+        {
+          "id": "firehose",
+          "name": "Amazon Data Firehose",
+          "category": "analytics",
+          "icon": "firehose",
+          "domains": ["d1"],
+          "why": "Loads streaming data into S3 and other stores.",
+          "topics": ["Buffering", "Transformations"]
+        }
+      ]
+    },
+    {
+      "id": "security",
+      "title": "Securing applications and data",
+      "summary": "Sign users in, encrypt everything and keep secrets out of code.",
+      "services": [
+        {
+          "id": "cognito",
+          "name": "Amazon Cognito",
+          "category": "security",
+          "icon": "cognito",
+          "domains": ["d2"],
+          "why": "User sign-up and sign-in, and AWS credentials for app users.",
+          "topics": ["User pools", "Identity pools", "Tokens", "Federation"]
+        },
+        {
+          "id": "kms",
+          "name": "AWS KMS",
+          "category": "security",
+          "icon": "kms",
+          "domains": ["d2"],
+          "why": "Encryption keys: server-side, client-side and envelope encryption.",
+          "topics": ["Envelope encryption", "Key policies", "Encrypt and Decrypt APIs"]
+        },
+        {
+          "id": "secretsmanager",
+          "name": "AWS Secrets Manager",
+          "category": "security",
+          "icon": "secretsmanager",
+          "domains": ["d2", "d3"],
+          "why": "Stores and rotates secrets such as database passwords.",
+          "topics": ["Rotation", "Secrets Manager vs Parameter Store"]
+        },
+        {
+          "id": "ssm",
+          "name": "AWS Systems Manager",
+          "category": "management",
+          "icon": "ssm",
+          "domains": ["d3"],
+          "why": "Parameter Store keeps configuration per environment.",
+          "topics": ["Parameter Store", "SecureString"]
+        },
+        {
+          "id": "acm",
+          "name": "AWS Certificate Manager",
+          "category": "security",
+          "icon": "acm",
+          "domains": ["d2"],
+          "why": "TLS certificates for encryption in transit.",
+          "topics": ["Public certificates", "AWS Private CA"]
+        },
+        {
+          "id": "waf",
+          "name": "AWS WAF",
+          "category": "security",
+          "icon": "waf",
+          "domains": ["d2"],
+          "why": "Filters harmful web requests before they reach your app.",
+          "topics": ["Web ACLs", "Rate-based rules"]
+        },
+        {
+          "id": "privatelink",
+          "name": "AWS PrivateLink",
+          "category": "networking",
+          "icon": "privatelink",
+          "domains": ["d2"],
+          "why": "Private connections to AWS services, including AI services.",
+          "topics": ["Interface endpoints"]
+        }
+      ]
+    },
+    {
+      "id": "containers",
+      "title": "Containers and managed platforms",
+      "summary": "Package applications as images and run them on managed platforms.",
+      "services": [
+        {
+          "id": "ecr",
+          "name": "Amazon ECR",
+          "category": "containers",
+          "icon": "ecr",
+          "domains": ["d3"],
+          "why": "Stores container images, with tags and lifecycle policies.",
+          "topics": ["Image tagging", "Lifecycle policies", "Image scanning"]
+        },
+        {
+          "id": "ecs",
+          "name": "Amazon ECS",
+          "category": "containers",
+          "icon": "ecs",
+          "domains": ["d3"],
+          "why": "Runs containers from task definitions, on EC2 or Fargate.",
+          "topics": ["Task definitions", "Fargate", "Rolling updates"]
+        },
+        {
+          "id": "eks",
+          "name": "Amazon EKS",
+          "category": "containers",
+          "icon": "eks",
+          "domains": ["d3"],
+          "why": "Managed Kubernetes: know manifests at a high level.",
+          "topics": ["Manifests", "Fargate profiles"]
+        },
+        {
+          "id": "beanstalk",
+          "name": "AWS Elastic Beanstalk",
+          "category": "compute",
+          "icon": "beanstalk",
+          "domains": ["d3"],
+          "why": "Deploys web apps without managing the infrastructure.",
+          "topics": ["Deployment policies", "Environments", ".ebextensions"]
+        }
+      ]
+    },
+    {
+      "id": "delivery",
+      "title": "Infrastructure as code and CI/CD",
+      "summary": "Describe infrastructure in templates and ship changes through a pipeline.",
+      "services": [
+        {
+          "id": "cloudformation",
+          "name": "AWS CloudFormation",
+          "category": "management",
+          "icon": "cloudformation",
+          "domains": ["d3"],
+          "why": "Templates for your whole stack, with rollback.",
+          "topics": ["Templates", "Change sets", "Rollback", "Outputs and exports"]
+        },
+        {
+          "id": "sam",
+          "name": "AWS SAM",
+          "category": "management",
+          "icon": "sam",
+          "domains": ["d3"],
+          "why": "Shorter templates and local testing for serverless apps.",
+          "topics": ["sam build and deploy", "Local testing", "Test events"]
+        },
+        {
+          "id": "cdk",
+          "name": "AWS CDK",
+          "category": "management",
+          "icon": "cdk",
+          "domains": ["d3"],
+          "why": "Infrastructure written in a programming language.",
+          "topics": ["Constructs", "Stacks", "cdk synth"]
+        },
+        {
+          "id": "codebuild",
+          "name": "AWS CodeBuild",
+          "category": "devtools",
+          "icon": "codebuild",
+          "domains": ["d3"],
+          "why": "Builds and tests code from a buildspec.",
+          "topics": ["buildspec.yml", "Artifacts"]
+        },
+        {
+          "id": "codedeploy",
+          "name": "AWS CodeDeploy",
+          "category": "devtools",
+          "icon": "codedeploy",
+          "domains": ["d3"],
+          "why": "Deploys revisions with blue/green, canary and rollback.",
+          "topics": ["appspec.yml", "Deployment strategies", "Automatic rollback"]
+        },
+        {
+          "id": "codepipeline",
+          "name": "AWS CodePipeline",
+          "category": "devtools",
+          "icon": "codepipeline",
+          "domains": ["d3"],
+          "why": "Moves a change from repository to production, stage by stage.",
+          "topics": ["Stages and actions", "Manual approvals"]
+        },
+        {
+          "id": "codeartifact",
+          "name": "AWS CodeArtifact",
+          "category": "devtools",
+          "icon": "codeartifact",
+          "domains": ["d3"],
+          "why": "Private package repository for your dependencies.",
+          "topics": ["Repositories", "Upstreams"]
+        },
+        {
+          "id": "appconfig",
+          "name": "AWS AppConfig",
+          "category": "management",
+          "icon": "appconfig",
+          "domains": ["d3"],
+          "why": "Feature flags and configuration rolled out safely.",
+          "topics": ["Feature flags", "Deployment strategies"]
+        },
+        {
+          "id": "amplify",
+          "name": "AWS Amplify",
+          "category": "devtools",
+          "icon": "amplify",
+          "domains": ["d3"],
+          "why": "Hosts web apps with an environment per branch.",
+          "topics": ["Branch environments", "Hosting"]
+        }
+      ]
+    },
+    {
+      "id": "observability",
+      "title": "Monitoring, tracing and optimization",
+      "summary": "Find the root cause of problems and make applications faster and cheaper.",
+      "services": [
+        {
+          "id": "cloudwatch",
+          "name": "Amazon CloudWatch",
+          "category": "management",
+          "icon": "cloudwatch",
+          "domains": ["d4"],
+          "why": "Metrics, alarms, logs and Logs Insights queries.",
+          "topics": ["Custom metrics", "Alarms", "Logs Insights", "Embedded metric format"]
+        },
+        {
+          "id": "xray",
+          "name": "AWS X-Ray",
+          "category": "devtools",
+          "icon": "xray",
+          "domains": ["d4"],
+          "why": "Traces requests across services to find slow or failing parts.",
+          "topics": ["Segments and subsegments", "Annotations", "Sampling"]
+        },
+        {
+          "id": "cloudtrail",
+          "name": "AWS CloudTrail",
+          "category": "management",
+          "icon": "cloudtrail",
+          "domains": ["d4"],
+          "why": "Records who called which API, and when.",
+          "topics": ["Event history", "Trails"]
+        },
+        {
+          "id": "cloudfront",
+          "name": "Amazon CloudFront",
+          "category": "networking",
+          "icon": "cloudfront",
+          "domains": ["d2", "d4"],
+          "why": "Caches content close to users; signed URLs for private content.",
+          "topics": ["Caching", "Signed URLs", "Origins"]
+        },
+        {
+          "id": "athena",
+          "name": "Amazon Athena",
+          "category": "analytics",
+          "icon": "athena",
+          "domains": ["d4"],
+          "why": "Queries logs stored in S3 with SQL.",
+          "topics": ["Querying logs in S3"]
+        },
+        {
+          "id": "opensearch",
+          "name": "Amazon OpenSearch Service",
+          "category": "analytics",
+          "icon": "opensearch",
+          "domains": ["d4"],
+          "why": "Search and log analytics.",
+          "topics": ["Indexing logs", "Dashboards"]
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "title": "AI services and AI-assisted development",
+      "summary": "New in DVA-C03: build with AI tools and use managed AI services safely.",
+      "services": [
+        {
+          "id": "bedrock",
+          "name": "Amazon Bedrock",
+          "category": "ai",
+          "icon": "bedrock",
+          "domains": ["d1", "d2"],
+          "why": "Calls foundation models from your application, with guardrails.",
+          "topics": [
+            "Model access",
+            "Guardrails and PII redaction",
+            "Private connectivity",
+            "Logging safely"
+          ]
+        },
+        {
+          "id": "agentcore",
+          "name": "Amazon Bedrock AgentCore",
+          "category": "ai",
+          "icon": "agentcore",
+          "domains": ["d2"],
+          "why": "Runs AI agents with secure tool use and session isolation.",
+          "topics": ["Tool-use authorization", "Session isolation", "Human approval steps"]
+        },
+        {
+          "id": "kiro",
+          "name": "Kiro",
+          "category": "ai",
+          "icon": "kiro",
+          "domains": ["d1", "d3", "d4"],
+          "why": "AI-assisted development: spec-driven code, reviews and tests.",
+          "topics": ["Spec-driven development", "Generating tests", "Troubleshooting help"]
+        },
+        {
+          "id": "quick",
+          "name": "Amazon Quick",
+          "category": "ai",
+          "icon": "quick",
+          "domains": ["d1"],
+          "why": "Managed AI assistants for questions and work in the business.",
+          "topics": ["Use cases"]
+        }
+      ]
+    }
+  ]
+}
