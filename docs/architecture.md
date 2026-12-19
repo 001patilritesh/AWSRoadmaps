@@ -200,7 +200,8 @@ Rules:
 8. **Theme-aware styling.** Light/dark mode toggles the `dark` class on `<html>` (`next-themes`);
    use the theme tokens from `globals.css` (`bg-background`, `text-muted-foreground`, …), never fixed
    colors. The shape and material of the shadcn primitives is set in `src/app/skin.css`, not in
-   `components/ui` ([ADR 0006](adr/0006-green-apple-style-theme.md)).
+   `components/ui` ([ADR 0006](adr/0006-green-apple-style-theme.md); pink palette and top navbar:
+   [ADR 0009](adr/0009-pink-theme-and-top-navbar.md)).
 9. **Announcing things.** Confirmations and errors are a `toast` (sonner). Animations come from
    `src/app/motion.css`, always with `motion-safe:`.
 

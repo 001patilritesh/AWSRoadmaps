@@ -1,6 +1,6 @@
 # 0006. Green, Apple-style theme in tokens and one skin stylesheet
 
-- **Status:** Accepted
+- **Status:** Accepted; colors changed to pink by [0009](0009-pink-theme-and-top-navbar.md)
 - **Date:** 2026-12-16
 
 ## Context

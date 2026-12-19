@@ -1,23 +1,29 @@
 import type { Roadmap } from "./schema";
 
 /**
- * Positions for the roadmap tree on the canvas (pure, so it is unit-tested).
+ * Positions for the vertical roadmap on the canvas (pure, so it is unit-tested).
  *
- * Stages run down the left as the trunk, in learning order. Each stage's services branch off to
- * its right in rows of four: the stage joins the first service of each row with an elbow line,
- * and services in a row are joined left to right.
+ * A spine runs straight down the middle. Each stage sits on it as a milestone, in learning
+ * order, and its services fan out below it in rows of up to four: two cards on each side of the
+ * spine, joined to the milestone by curved lines.
  */
 
-export const STAGE_SIZE = { width: 260, height: 96 } as const;
-export const SERVICE_SIZE = { width: 196, height: 72 } as const;
-const COLUMNS = 4;
-const GAP = { column: 20, row: 18, branch: 72, stage: 56 } as const;
-export const PADDING = 32;
+export const STAGE_SIZE = { width: 320, height: 88 } as const;
+export const SERVICE_SIZE = { width: 228, height: 76 } as const;
+export const PER_ROW = 4;
+const GAP = { column: 20, row: 18, spine: 40, belowStage: 44, betweenStages: 72 } as const;
+export const PADDING = 48;
 
 export type Box = { x: number; y: number; width: number; height: number };
 export type StageLayout = { stageId: string; index: number; box: Box };
-export type ServiceLayout = { serviceId: string; stageId: string; box: Box };
-export type Edge = { id: string; kind: "trunk" | "branch"; path: string };
+export type ServiceLayout = {
+  serviceId: string;
+  stageId: string;
+  side: "left" | "right";
+  box: Box;
+};
+/** `serviceId` is set on branches, so they can take the service's category color. */
+export type Edge = { id: string; kind: "spine" | "branch"; path: string; serviceId?: string };
 
 export type RoadmapLayout = {
   stages: StageLayout[];
@@ -27,67 +33,80 @@ export type RoadmapLayout = {
   height: number;
 };
 
+const HALF_WIDTH = GAP.spine + 2 * SERVICE_SIZE.width + GAP.column;
+export const CANVAS_WIDTH = 2 * (HALF_WIDTH + PADDING);
+const CENTER_X = CANVAS_WIDTH / 2;
+
+/** Slots in a row, nearest the spine first: inner left, inner right, outer left, outer right. */
+const SLOTS: readonly { side: "left" | "right"; column: 0 | 1 }[] = [
+  { side: "left", column: 0 },
+  { side: "right", column: 0 },
+  { side: "left", column: 1 },
+  { side: "right", column: 1 },
+];
+
 export function layoutRoadmap(roadmap: Roadmap): RoadmapLayout {
   const stages: StageLayout[] = [];
   const services: ServiceLayout[] = [];
   const edges: Edge[] = [];
-  const servicesLeft = PADDING + STAGE_SIZE.width + GAP.branch;
   let top = PADDING;
 
   roadmap.stages.forEach((stage, index) => {
-    const rows = Math.ceil(stage.services.length / COLUMNS);
-    const gridHeight = rows * SERVICE_SIZE.height + (rows - 1) * GAP.row;
-    const blockHeight = Math.max(STAGE_SIZE.height, gridHeight);
-    const stageBox = { x: PADDING, y: top, ...STAGE_SIZE };
+    const stageBox = { x: CENTER_X - STAGE_SIZE.width / 2, y: top, ...STAGE_SIZE };
     stages.push({ stageId: stage.id, index, box: stageBox });
-
-    stage.services.forEach((service, i) => {
-      const box = {
-        x: servicesLeft + (i % COLUMNS) * (SERVICE_SIZE.width + GAP.column),
-        y: top + Math.floor(i / COLUMNS) * (SERVICE_SIZE.height + GAP.row),
-        ...SERVICE_SIZE,
-      };
-      const left = i % COLUMNS === 0 ? undefined : services.at(-1);
-      services.push({ serviceId: service.id, stageId: stage.id, box });
-      edges.push(
-        left
-          ? { id: `${left.serviceId}->${service.id}`, kind: "branch", path: along(left.box, box) }
-          : { id: `${stage.id}->${service.id}`, kind: "branch", path: branch(stageBox, box) },
-      );
-    });
-
     const previous = stages[index - 1];
     if (previous) {
       edges.push({
         id: `${previous.stageId}->${stage.id}`,
-        kind: "trunk",
-        path: trunk(previous.box, stageBox),
+        kind: "spine",
+        path: spine(previous.box, stageBox),
       });
     }
-    top += blockHeight + GAP.stage;
+
+    const rowsTop = top + STAGE_SIZE.height + GAP.belowStage;
+    stage.services.forEach((service, i) => {
+      const slot = SLOTS[i % PER_ROW] ?? SLOTS[0];
+      const box = {
+        x: slotX(slot),
+        y: rowsTop + Math.floor(i / PER_ROW) * (SERVICE_SIZE.height + GAP.row),
+        ...SERVICE_SIZE,
+      };
+      services.push({ serviceId: service.id, stageId: stage.id, side: slot.side, box });
+      edges.push({
+        id: `${stage.id}->${service.id}`,
+        kind: "branch",
+        path: branch(stageBox, box, slot.side),
+        serviceId: service.id,
+      });
+    });
+
+    const rows = Math.ceil(stage.services.length / PER_ROW);
+    top = rowsTop + rows * SERVICE_SIZE.height + (rows - 1) * GAP.row + GAP.betweenStages;
   });
 
-  const width = servicesLeft + COLUMNS * SERVICE_SIZE.width + (COLUMNS - 1) * GAP.column + PADDING;
-  return { stages, services, edges, width, height: top - GAP.stage + PADDING };
+  return {
+    stages,
+    services,
+    edges,
+    width: CANVAS_WIDTH,
+    height: top - GAP.betweenStages + PADDING,
+  };
 }
 
-/** From the bottom of one stage straight down to the top of the next. */
-function trunk(from: Box, to: Box): string {
-  const x = from.x + from.width / 2;
-  return `M ${x} ${from.y + from.height} L ${x} ${to.y}`;
+function slotX({ side, column }: { side: "left" | "right"; column: 0 | 1 }): number {
+  const offset = GAP.spine + column * (SERVICE_SIZE.width + GAP.column);
+  return side === "right" ? CENTER_X + offset : CENTER_X - offset - SERVICE_SIZE.width;
 }
 
-/** From the stage's right side across to a service's left side, bending halfway. */
-function branch(stage: Box, service: Box): string {
-  const startX = stage.x + stage.width;
-  const startY = stage.y + stage.height / 2;
-  const endY = service.y + service.height / 2;
-  const bendX = startX + GAP.branch / 2;
-  return `M ${startX} ${startY} H ${bendX} V ${endY} H ${service.x}`;
+/** Straight down the middle from one milestone to the next. */
+function spine(from: Box, to: Box): string {
+  return `M ${CENTER_X} ${from.y + from.height} L ${CENTER_X} ${to.y}`;
 }
 
-/** Between two neighbours in a row. */
-function along(left: Box, right: Box): string {
-  const y = left.y + left.height / 2;
-  return `M ${left.x + left.width} ${y} H ${right.x}`;
+/** A smooth curve from the bottom of the milestone to the side of the card facing the spine. */
+function branch(stage: Box, card: Box, side: "left" | "right"): string {
+  const startY = stage.y + stage.height;
+  const endX = side === "right" ? card.x : card.x + card.width;
+  const endY = card.y + card.height / 2;
+  return `M ${CENTER_X} ${startY} C ${CENTER_X} ${endY}, ${CENTER_X} ${endY}, ${endX} ${endY}`;
 }

@@ -18,8 +18,12 @@ export function ServiceIcon({ icon, hasIcon, name, color, size = 40 }: ServiceIc
     return (
       <span
         aria-hidden
-        className="flex shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white"
-        style={{ width: size, height: size, backgroundColor: color }}
+        className="flex shrink-0 items-center justify-center rounded-xl text-sm font-bold text-white shadow-inner"
+        style={{
+          width: size,
+          height: size,
+          backgroundImage: `linear-gradient(135deg, ${color}, color-mix(in oklab, ${color} 60%, black))`,
+        }}
       >
         {initials(name)}
       </span>

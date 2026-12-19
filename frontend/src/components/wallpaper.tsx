@@ -1,4 +1,4 @@
-/** Rolling green hills behind the sign-in pages. Colors are theme tokens, so it has a night mode. */
+/** Rolling hills behind the sign-in pages. Colors are theme tokens, so it has a night mode. */
 export function Wallpaper() {
   return (
     <svg

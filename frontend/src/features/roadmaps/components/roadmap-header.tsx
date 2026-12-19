@@ -1,41 +1,44 @@
-import { ExternalLinkIcon } from "lucide-react";
+import { ArrowLeftIcon, ExternalLinkIcon } from "lucide-react";
+import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
 
 import type { Roadmap } from "../schema";
 
-/** The exam at a glance: domains and weights, the category colors, and the official guide. */
+/** A slim bar above the canvas: the exam, its domains and weights, and the official page. */
 export function RoadmapHeader({ roadmap }: { roadmap: Roadmap }) {
-  const usedCategories = new Set(roadmap.stages.flatMap((s) => s.services.map((v) => v.category)));
   return (
-    <div className="mb-6 grid gap-4">
-      <div className="flex flex-wrap gap-2">
-        {roadmap.domains.map((domain) => (
-          <Badge key={domain.id} variant="outline">
-            {domain.name} · {domain.weight}%
-          </Badge>
-        ))}
-        {roadmap.exam && (
-          <Badge variant="secondary">
-            {roadmap.exam.questions} questions · pass at {roadmap.exam.passingScore}/1000
-          </Badge>
-        )}
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b bg-background/60 px-4 py-4 backdrop-blur md:px-6">
+      <div className="flex min-w-0 items-center gap-3">
+        <Link
+          href="/roadmaps"
+          aria-label="All roadmaps"
+          className="flex size-9 shrink-0 items-center justify-center rounded-full border text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ArrowLeftIcon className="size-4" />
+        </Link>
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h1 className="truncate text-lg font-bold tracking-tight md:text-xl">{roadmap.name}</h1>
+            <Badge>{roadmap.code}</Badge>
+          </div>
+          <p className="truncate text-sm text-muted-foreground">{roadmap.summary}</p>
+        </div>
       </div>
-      <ul aria-label="Service categories" className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
-        {Object.entries(roadmap.categories)
-          .filter(([id]) => usedCategories.has(id))
-          .map(([id, category]) => (
-            <li key={id} className="flex items-center gap-1.5 text-muted-foreground">
-              <span className="size-2.5 rounded-full" style={{ backgroundColor: category.color }} />
-              {category.label}
-            </li>
-          ))}
+      <ul aria-label="Exam domains" className="flex flex-wrap gap-1.5">
+        {roadmap.domains.map((domain) => (
+          <li key={domain.id}>
+            <Badge variant="outline">
+              {domain.name} · {domain.weight}%
+            </Badge>
+          </li>
+        ))}
       </ul>
       <a
         href={roadmap.examGuideUrl}
         target="_blank"
         rel="noreferrer"
-        className="inline-flex w-fit items-center gap-1 text-sm font-medium text-primary hover:underline"
+        className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
       >
         Official exam page <ExternalLinkIcon className="size-3.5" />
       </a>
