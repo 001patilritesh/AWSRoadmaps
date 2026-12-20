@@ -23,3 +23,4 @@ Write one when you change something in [architecture.md](../architecture.md) or
 | [0012](0012-lab-guides-as-json-in-a-drawer.md) | Hands-on lab guides are JSON files, shown in a service drawer | Accepted |
 | [0013](0013-dark-yellow-theme.md) | Dark yellow theme | Accepted |
 | [0015](0015-open-source-landing-and-certification-catalog.md) | Open source, a public landing page, and a catalog of every certification | Accepted |
+| [0016](0016-deploy-on-the-shared-server.md) | Deploy on the server shared with JOAA, beside it | Accepted |

@@ -1,0 +1,16 @@
+# AWS Roadmaps' own site, installed by setup.sh as /etc/caddy/sites/aws-roadmaps.caddy and imported
+# by the server's main Caddyfile. @SITE_HOST@ is filled in by setup.sh. Only the frontend (BFF) is
+# reachable from outside; the services listen on 127.0.0.1.
+@SITE_HOST@ {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3100
+}

@@ -60,3 +60,6 @@ Environment notes:
 - The public landing page is `frontend/src/app/(marketing)/welcome`; `src/proxy.ts` serves it at `/` to signed-out
   visitors. SEO: `app/robots.ts`, `sitemap.ts`, `manifest.ts`, `opengraph-image.tsx`, `src/lib/site.ts`
   (`NEXT_PUBLIC_SITE_URL`). Contributor docs: `README.md`, `CONTRIBUTING.md`, `NOTICE.md`, `.github/`.
+- Production shares JOAA's EC2 server and PostgreSQL (ADR 0016, docs/deployment.md):
+  `scripts\deploy.ps1` releases the committed HEAD (`-Setup` also rewrites the server's settings from
+  `deploy/setup.sh`). Everything there is named `awsr*`; never touch `joaa*`, `/opt/joaa` or JOAA's databases.

@@ -1,0 +1,23 @@
+# One AWS Roadmaps backend service: awsr@auth, awsr@email, awsr@roadmaps. Each runs as its own user
+# (awsr-<name>) with its own settings, so one service can't read another's secrets.
+[Unit]
+Description=AWS Roadmaps %i service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=awsr-%i
+WorkingDirectory=/opt/aws-roadmaps/current/services/%i
+EnvironmentFile=/etc/aws-roadmaps/%i.env
+Environment=HOME=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/aws-roadmaps/venvs/%i/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port ${PORT}
+Restart=always
+RestartSec=5
+MemoryMax=300M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

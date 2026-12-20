@@ -1,0 +1,22 @@
+[Unit]
+Description=AWS Roadmaps frontend (Next.js)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=awsr-frontend
+WorkingDirectory=/opt/aws-roadmaps/current/frontend
+EnvironmentFile=/etc/aws-roadmaps/frontend.env
+Environment=HOME=/tmp NEXT_TELEMETRY_DISABLED=1
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p ${PORT}
+Restart=always
+RestartSec=5
+MemoryMax=600M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/aws-roadmaps/releases
+
+[Install]
+WantedBy=multi-user.target
