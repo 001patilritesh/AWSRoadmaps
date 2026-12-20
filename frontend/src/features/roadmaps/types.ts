@@ -9,3 +9,6 @@ export type ProgressSummary = {
   explored_count: number;
   last_explored_at: string;
 };
+
+/** The signed-in user's own copy of a lab guide: HTML with their edits, highlights and images. */
+export type LabNote = { service_id: string; content: string; updated_at: string };

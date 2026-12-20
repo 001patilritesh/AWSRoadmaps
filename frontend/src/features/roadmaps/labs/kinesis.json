@@ -1,0 +1,336 @@
+{
+  "service": "kinesis",
+  "title": "Amazon Kinesis Data Streams — Truck telemetry across shards, with a Lambda consumer",
+  "level": "intermediate",
+  "durationMinutes": 70,
+  "estimatedCost": "Under $0.05 if you clean up the same day (2 provisioned shards are billed by the hour)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A delivery company streams GPS and speed readings from its trucks. Each truck's readings must be processed in order, and a broken reading must not stall the fleet. You'll create a two-shard stream, write readings from a producer function and see partition keys pick shards, read them in the console's data viewer, process them with a Lambda consumer, and then send a poison record and make the consumer skip past it.",
+    "learn": [
+      "Size a stream in shards: 1 MB/s or 1,000 records/s in, 2 MB/s out per shard",
+      "Choose partition keys: same key, same shard, same order",
+      "Read records with sequence numbers in the data viewer",
+      "Consume a stream with a Lambda event source mapping",
+      "Handle poison records: bisect batch, retry limit, on-failure destination",
+      "Compare shared-throughput consumers with enhanced fan-out, and provisioned with on-demand mode"
+    ],
+    "services": [
+      { "name": "Amazon Kinesis Data Streams", "role": "The telemetry stream with two shards" },
+      {
+        "name": "AWS Lambda",
+        "role": "A producer that writes readings and a consumer that processes them"
+      },
+      {
+        "name": "Amazon SQS",
+        "role": "On-failure destination for records the consumer can't process"
+      },
+      { "name": "Amazon CloudWatch", "role": "Consumer logs and the stream's metrics" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/kinesis/architecture.png",
+      "alt": "The producer function writes readings with the truck ID as partition key to a two-shard stream; the consumer function reads batches per shard through an event source mapping and logs them; a poison record is retried twice, split out of the batch and sent to an SQS queue."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(test events, data viewer)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "producer",
+        "label": "lab-kinesis-producer",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "stream",
+        "label": "lab-kinesis-telemetry\n(2 shards, key = truck ID)",
+        "icon": "kinesis",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "consumer",
+        "label": "lab-kinesis-consumer\n(event source mapping)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "failed",
+        "label": "lab-kinesis-failed",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "CloudWatch Logs",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "producer", "label": "Test event" },
+      { "from": "producer", "to": "stream", "label": "PutRecords" },
+      { "from": "stream", "to": "consumer", "label": "Batches per shard" },
+      { "from": "consumer", "to": "logs", "label": "Logs", "kind": "logs" },
+      {
+        "from": "consumer",
+        "to": "failed",
+        "label": "Poison record after 2 retries",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Kinesis, Lambda, SQS, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-kinesis` or starts with `lab-kinesis-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "Provisioned shards are billed per shard-hour ($0.015). Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "stream",
+      "title": "Create a two-shard stream",
+      "goal": "Create `lab-kinesis-telemetry` in provisioned mode with 2 shards.",
+      "why": "A **shard** is a unit of capacity: 1 MB/s or 1,000 records/s in, 2 MB/s out. Records are kept 24 hours by default (up to 365 days) and can be re-read. **Provisioned** mode means you choose the shard count; **on-demand** mode scales automatically for a higher per-GB price.",
+      "steps": [
+        { "text": "Open **Kinesis** → **Data streams** → **Create data stream**." },
+        {
+          "text": "Enter these values, leave the rest as default and choose **Create data stream**.",
+          "fields": [
+            { "field": "Data stream name", "value": "lab-kinesis-telemetry" },
+            { "field": "Capacity mode", "value": "Provisioned" },
+            { "field": "Provisioned shards", "value": "2" }
+          ]
+        },
+        {
+          "text": "Wait for **Status** `Active`, then open the stream's **Configuration** tab (or **Shards**) to see each shard's hash key range.",
+          "callout": {
+            "kind": "note",
+            "text": "**Stream ARN** — at the top of the stream page, e.g. `arn:aws:kinesis:us-east-1:111122223333:stream/lab-kinesis-telemetry`."
+          }
+        }
+      ],
+      "verify": "The stream is `Active` with 2 open shards, `shardId-000000000000` and `shardId-000000000001`, each covering half of the 128-bit hash key range."
+    },
+    {
+      "id": "producer",
+      "title": "Write readings with partition keys",
+      "goal": "Create `lab-kinesis-producer` and write 20 readings from 4 trucks, keyed by truck.",
+      "why": "Kinesis hashes the **partition key** (MD5) to choose a shard. All records with the same key land on the same shard, in order, so a consumer sees each truck's readings in sequence. Few distinct keys or one very busy key create a **hot shard**; many keys spread load evenly.",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → **Create role** → **AWS service** → **Lambda** → **Next**, select `AWSLambdaBasicExecutionRole`, name the role `lab-kinesis-producer-role` and create it. Add an inline policy `lab-kinesis-put` with this JSON, replacing the placeholder with your **Stream ARN**.",
+          "code": {
+            "language": "json",
+            "title": "lab-kinesis-put",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"WriteTelemetry\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"kinesis:PutRecord\", \"kinesis:PutRecords\"],\n      \"Resource\": \"REPLACE_WITH_STREAM_ARN\"\n    }\n  ]\n}"
+          },
+          "callout": { "kind": "warning", "text": "A new role can take ~10 seconds to be usable." }
+        },
+        {
+          "text": "Create the function `lab-kinesis-producer` (Python 3.14 or the newest Python 3 listed, `arm64`, existing role `lab-kinesis-producer-role`), replace the code with this and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\nimport random\n\nimport boto3\n\nKINESIS = boto3.client(\"kinesis\")\nSTREAM = \"lab-kinesis-telemetry\"\n\n\ndef lambda_handler(event, context):\n    records = []\n    for i in range(event.get(\"count\", 20)):\n        truck = f\"truck-{i % 4 + 1}\"\n        reading = {\"truck\": truck, \"seq\": i, \"speedKmh\": random.randint(40, 110)}\n        records.append({\"Data\": json.dumps(reading).encode(), \"PartitionKey\": truck})\n    if event.get(\"poison\"):\n        records.append({\"Data\": b\"GPS-ERROR###\", \"PartitionKey\": \"truck-1\"})\n    response = KINESIS.put_records(StreamName=STREAM, Records=records)\n    trucks_by_shard = {}\n    for record, result in zip(records, response[\"Records\"]):\n        trucks_by_shard.setdefault(result.get(\"ShardId\"), set()).add(record[\"PartitionKey\"])\n    return {\"failed\": response[\"FailedRecordCount\"],\n            \"trucksByShard\": {shard: sorted(keys) for shard, keys in trucks_by_shard.items()}}\n"
+          }
+        },
+        {
+          "text": "Create a test event `send-20` and choose **Test** twice.",
+          "code": { "language": "json", "title": "send-20", "content": "{\n  \"count\": 20\n}" }
+        }
+      ],
+      "verify": "Both runs return `\"failed\": 0` and the same `trucksByShard` mapping, for example `shardId-000000000000` with `truck-1`, `truck-3` and `shardId-000000000001` with `truck-2`, `truck-4` (your split may differ but stays the same between runs)."
+    },
+    {
+      "id": "data-viewer",
+      "title": "Read the records in the data viewer",
+      "goal": "Look at one shard's records, their sequence numbers and partition keys.",
+      "why": "Each record gets a **sequence number** that increases within its shard. Consumers keep their position per shard as a **checkpoint** (the sequence number of the last processed record) and can start from `TRIM_HORIZON` (oldest), `LATEST`, a timestamp or a sequence number.",
+      "steps": [
+        {
+          "text": "Open the stream → **Data viewer** tab. Choose **Shard** `shardId-000000000000`, **Starting position** `Trim horizon`, and **Get records**."
+        },
+        {
+          "text": "Look at the **Partition key**, **Sequence number** and **Data** columns, then switch to the other shard."
+        }
+      ],
+      "verify": "Each shard shows only its own trucks, with sequence numbers increasing down the list and each truck's `seq` values in order. The 40 records are split between the two shards."
+    },
+    {
+      "id": "consumer",
+      "title": "Process the stream with a Lambda consumer",
+      "goal": "Create `lab-kinesis-consumer` and an event source mapping that reads both shards, with error handling configured.",
+      "why": "Lambda's **event source mapping** polls each shard and invokes the function with batches in order. If a batch fails, Lambda retries it and **the shard waits**, to keep order. **Bisect batch on error** splits a failing batch to isolate the bad record, **maximum retry attempts** and **maximum record age** bound the wait, and an **on-failure destination** keeps the record's details. Several standard consumers share each shard's 2 MB/s; **enhanced fan-out** gives a consumer its own 2 MB/s per shard with push delivery, for an extra charge.",
+      "steps": [
+        {
+          "text": "Open **SQS** and create a Standard queue `lab-kinesis-failed` with defaults.",
+          "callout": {
+            "kind": "note",
+            "text": "**Failed queue ARN** — e.g. `arn:aws:sqs:us-east-1:111122223333:lab-kinesis-failed`."
+          }
+        },
+        {
+          "text": "Create the role `lab-kinesis-consumer-role` for **Lambda** with `AWSLambdaKinesisExecutionRole`, and add an inline policy `lab-kinesis-send-failed` that allows `sqs:SendMessage` on your **Failed queue ARN**.",
+          "code": {
+            "language": "json",
+            "title": "lab-kinesis-send-failed",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"OnFailureDestination\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"sqs:SendMessage\",\n      \"Resource\": \"REPLACE_WITH_FAILED_QUEUE_ARN\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Create the function `lab-kinesis-consumer` (Python 3.14 or newest, `arm64`, role `lab-kinesis-consumer-role`) with this code and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import base64\nimport json\n\n\ndef lambda_handler(event, context):\n    for record in event[\"Records\"]:\n        kinesis = record[\"kinesis\"]\n        reading = json.loads(base64.b64decode(kinesis[\"data\"]))  # fails on a broken record\n        print(json.dumps({\n            \"shard\": record[\"eventID\"].split(\":\")[0],\n            \"key\": kinesis[\"partitionKey\"],\n            \"seq\": reading[\"seq\"],\n            \"speedKmh\": reading[\"speedKmh\"],\n            \"speeding\": reading[\"speedKmh\"] > 90,\n        }))\n    return {\"processed\": len(event[\"Records\"])}\n"
+          }
+        },
+        {
+          "text": "Choose **Add trigger** → **Kinesis**, and enter these values, then **Add**.",
+          "fields": [
+            { "field": "Kinesis stream", "value": "lab-kinesis-telemetry" },
+            { "field": "Consumer", "value": "No consumer (shared throughput)" },
+            { "field": "Batch size", "value": "10" },
+            { "field": "Starting position", "value": "Trim horizon" },
+            { "field": "Retry attempts", "value": "2" },
+            { "field": "Split batch on error", "value": "Selected" },
+            { "field": "On-failure destination", "value": "SQS → your Failed queue ARN" }
+          ]
+        },
+        {
+          "text": "Wait a minute and open **Monitor** → **View CloudWatch logs**. Open the log streams."
+        }
+      ],
+      "verify": "The logs show the 40 readings from the producer runs, each line with its `shard`, `key` and `seq`; within one shard, each truck's `seq` values appear in increasing order."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a poison record",
+      "goal": "Send a corrupt reading and watch the consumer retry, split the batch and send it to the failure queue.",
+      "why": "Without limits, one record that always fails would block its shard until it expires (24 hours here), while readings pile up: the **IteratorAge** metric grows. With bisect, retries and a destination, the shard moves on after a few attempts and the bad record is kept for inspection.",
+      "steps": [
+        {
+          "text": "In `lab-kinesis-producer`, create and run a test event `poison`.",
+          "code": {
+            "language": "json",
+            "title": "poison",
+            "content": "{\n  \"count\": 8,\n  \"poison\": true\n}"
+          }
+        },
+        {
+          "text": "Open the consumer's logs: find the `JSONDecodeError` errors and the repeated, ever smaller batches on truck-1's shard."
+        },
+        {
+          "text": "After 2–3 minutes, poll `lab-kinesis-failed` in **SQS**. Open the message and find `requestContext.condition` and `KinesisBatchInfo` with the shard ID and the start and end sequence numbers."
+        },
+        {
+          "text": "Run `send-20` again on the producer and check that new readings from both shards are processed."
+        }
+      ],
+      "verify": "The failure queue holds one message whose `KinesisBatchInfo.batchSize` is `1` (the poison record isolated by splitting) and `condition` `RetryAttemptsExhausted`. The other readings of that run and the new run are all in the logs: the shard is no longer blocked."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The stream or functions aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "The producer fails with `AccessDeniedException` on `PutRecords`.",
+      "cause": "The inline policy's stream ARN is wrong, or the role isn't usable yet.",
+      "fix": "Paste the **Stream ARN** exactly, wait ~10 seconds and test again."
+    },
+    {
+      "symptom": "`ProvisionedThroughputExceededException` or `FailedRecordCount` above 0.",
+      "cause": "A shard received more than 1,000 records or 1 MB per second.",
+      "fix": "Not expected at this size; in production retry failed records with backoff and add shards or more varied partition keys."
+    },
+    {
+      "symptom": "Adding the Kinesis trigger fails with a permissions error.",
+      "cause": "The consumer role lacks `AWSLambdaKinesisExecutionRole` or the SQS permission for the destination.",
+      "fix": "Attach both, wait ~10 seconds and add the trigger again."
+    },
+    {
+      "symptom": "Nothing reaches `lab-kinesis-failed` and the consumer keeps failing.",
+      "cause": "**Retry attempts** or the on-failure destination wasn't set, so the batch is retried until the records expire.",
+      "fix": "Edit the trigger: **Retry attempts** `2`, **Split batch on error** on, and the SQS destination."
+    },
+    {
+      "symptom": "The data viewer shows no records.",
+      "cause": "The starting position is `Latest`, which only shows records written after you open it.",
+      "fix": "Choose **Trim horizon** and **Get records** again."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Lambda** → `lab-kinesis-consumer` → **Configuration** → **Triggers**: delete the Kinesis trigger. Then delete the functions `lab-kinesis-consumer` and `lab-kinesis-producer`."
+    },
+    {
+      "text": "**Kinesis** → **Data streams**: select `lab-kinesis-telemetry` → **Actions** → **Delete**, type `delete` and confirm."
+    },
+    { "text": "**SQS**: delete `lab-kinesis-failed`." },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete `/aws/lambda/lab-kinesis-producer` and `/aws/lambda/lab-kinesis-consumer`."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete `lab-kinesis-producer-role` and `lab-kinesis-consumer-role`."
+    },
+    {
+      "text": "Search for `lab-kinesis` in Kinesis, Lambda, SQS, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Kinesis Data Streams (provisioned)",
+      "usage": "2 shards for about 1 hour, a few hundred PUT payload units",
+      "freeTier": false,
+      "cost": "**About $0.03 per hour** ($0.015 per shard-hour)"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon SQS and CloudWatch Logs",
+      "usage": "A few requests, a few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Readings from each sensor must be processed in order. What do you use as the partition key?",
+      "answer": "The sensor ID: records with the same partition key go to the same shard and keep their order."
+    },
+    {
+      "question": "A stream needs to ingest 5 MB/s. How many shards at least, in provisioned mode?",
+      "answer": "5, since each shard accepts up to 1 MB/s (or 1,000 records/s) of writes."
+    },
+    {
+      "question": "Five applications read the same stream and get throttled. What feature gives each its own read throughput?",
+      "answer": "Enhanced fan-out: each registered consumer gets 2 MB/s per shard, pushed over HTTP/2."
+    },
+    {
+      "question": "A bad record blocks a Lambda consumer on one shard. Name three settings that fix it.",
+      "answer": "Bisect batch on function error, a maximum retry attempts (or maximum record age) limit, and an on-failure destination; also report batch item failures."
+    },
+    {
+      "question": "Kinesis Data Streams or Amazon Data Firehose to land clickstream data in S3 with no consumer code?",
+      "answer": "Firehose: it buffers and delivers to S3 (and other stores) without managing shards or consumers."
+    }
+  ],
+  "extensions": [
+    "Change the stream to **On-demand** capacity mode and compare its pricing with 2 provisioned shards.",
+    "Register an **enhanced fan-out** consumer and point the Lambda trigger at it.",
+    "Turn on **Report batch item failures** in the trigger and change the consumer to return `batchItemFailures` instead of raising."
+  ]
+}

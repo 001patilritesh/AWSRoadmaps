@@ -7,7 +7,7 @@ import iconLabels from "./data/icon-labels.json";
 import { ROADMAPS } from "./registry";
 
 const ICONS_DIR = path.join(process.cwd(), "public", "aws-icons");
-// Services the AWS Architecture Icons deck has no icon for; they keep their lettered tile.
+// Services the AWS Architecture Icons deck has no icon for: a hand-added icon (sam.svg) or a lettered tile.
 const NO_ICON = new Set(
   Object.entries(iconLabels as Record<string, string | null>)
     .filter(([, label]) => label === null)

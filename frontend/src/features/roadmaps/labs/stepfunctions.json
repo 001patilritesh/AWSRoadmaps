@@ -1,0 +1,336 @@
+{
+  "service": "stepfunctions",
+  "title": "AWS Step Functions — An order workflow with retries, catches and Standard vs Express",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.01 if you clean up the same day (a few dozen state transitions)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A bakery's online shop must validate each order, save it, charge the card and record the result, even when the payment gateway times out now and then. You'll build that as a Step Functions state machine: Lambda and DynamoDB task states, automatic retries with backoff for timeouts, a catch that marks declined orders as failed, and an Express copy of the workflow to compare with the Standard one.",
+    "learn": [
+      "Write a workflow in Amazon States Language: Task, Succeed and Fail states, input and output paths",
+      "Call Lambda and DynamoDB directly from Task states (service integrations)",
+      "Retry specific errors with interval, backoff rate and max attempts",
+      "Catch errors and route them to a compensation step",
+      "Read the execution history and the context object (`$$.State.RetryCount`)",
+      "Choose between Standard and Express workflows"
+    ],
+    "services": [
+      { "name": "AWS Step Functions", "role": "The Standard and Express state machines" },
+      { "name": "AWS Lambda", "role": "Validates orders and charges cards" },
+      {
+        "name": "Amazon DynamoDB",
+        "role": "Stores each order's status, written directly by the workflow"
+      },
+      { "name": "Amazon CloudWatch Logs", "role": "Holds the Express workflow's execution history" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/stepfunctions/architecture.png",
+      "alt": "You start an execution of the order state machine; it invokes the worker Lambda to validate, writes the order to DynamoDB, invokes the worker to charge with retries on gateway timeouts, and writes PAID; a declined card is caught and the order is marked PAYMENT_FAILED; the Express copy logs to CloudWatch."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(Start execution)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "sfn",
+        "label": "lab-sfn-orders\n(Standard)",
+        "icon": "stepfunctions",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "express",
+        "label": "lab-sfn-orders-express\n(Express)",
+        "icon": "stepfunctions",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "worker",
+        "label": "lab-sfn-worker\n(validate, charge)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "table",
+        "label": "lab-sfn-orders table\n(order status)",
+        "icon": "dynamodb",
+        "diagramIcon": "aws.database.DynamodbTable",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "Express log group\n(CloudWatch Logs)",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "sfn", "label": "StartExecution (order JSON)" },
+      { "from": "sfn", "to": "worker", "label": "Validate, Charge (Retry on timeout)" },
+      { "from": "sfn", "to": "table", "label": "PutItem / UpdateItem" },
+      { "from": "worker", "to": "sfn", "label": "CardDeclined → Catch", "kind": "failure" },
+      { "from": "learner", "to": "express", "label": "Same input" },
+      { "from": "express", "to": "logs", "label": "Execution history", "kind": "logs" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Step Functions, Lambda, DynamoDB, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-sfn` or starts with `lab-sfn-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "table-and-worker",
+      "title": "Create the orders table and the worker function",
+      "goal": "Create the table `lab-sfn-orders` and the function `lab-sfn-worker` that validates orders and charges cards.",
+      "why": "The function raises named exceptions. Step Functions uses the exception's class name as the **error name** (`PaymentGatewayTimeout`, `CardDeclined`), so the workflow can retry one error and catch another without parsing messages.",
+      "steps": [
+        {
+          "text": "Open **DynamoDB** → **Create table**: **Table name** `lab-sfn-orders`, **Partition key** `orderId` (String), **Table settings** `Default settings` → **Create table**."
+        },
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch**: **Function name** `lab-sfn-worker`, **Runtime** Python 3.14 (or the newest Python 3 listed), **Architecture** `arm64`, default execution role. Replace the code with this and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import uuid\n\n\nclass InvalidOrder(Exception):\n    pass\n\n\nclass PaymentGatewayTimeout(Exception):\n    pass\n\n\nclass CardDeclined(Exception):\n    pass\n\n\ndef lambda_handler(event, context):\n    order = event[\"order\"]\n    if event[\"step\"] == \"validate\":\n        if order.get(\"amountCents\", 0) <= 0 or not order.get(\"orderId\"):\n            raise InvalidOrder(f\"Order {order.get('orderId')} has no positive amount\")\n        return {**order, \"currency\": \"EUR\"}\n    if event[\"step\"] == \"charge\":\n        attempt = event[\"retryCount\"] + 1\n        print(f\"Charging {order['orderId']}, attempt {attempt}\")\n        if order[\"card\"] == \"declined\":\n            raise CardDeclined(\"The bank declined the card\")\n        if order[\"card\"] == \"flaky\" and attempt < 3:\n            raise PaymentGatewayTimeout(f\"Gateway timed out on attempt {attempt}\")\n        return {\"chargeId\": f\"ch-{uuid.uuid4().hex[:8]}\", \"attempts\": attempt}\n    raise ValueError(f\"Unknown step {event['step']}\")\n"
+          }
+        },
+        {
+          "text": "Copy the function's ARN from the **Function overview**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Function ARN** — e.g. `arn:aws:lambda:us-east-1:111122223333:function:lab-sfn-worker`."
+          }
+        }
+      ],
+      "verify": "The table is `Active` and the function is deployed."
+    },
+    {
+      "id": "state-machine",
+      "title": "Create the Standard state machine",
+      "goal": "Create `lab-sfn-orders` from an Amazon States Language definition and let the console create its role.",
+      "why": "Each **Task** state calls a service: `arn:aws:states:::lambda:invoke` invokes a function, `arn:aws:states:::dynamodb:putItem` writes to DynamoDB with no code. `Parameters` builds the request (`.$` keys take values from the input with JSONPath), `ResultSelector` trims the response, `ResultPath` decides where it goes in the state's output (`null` keeps the input unchanged), and `$$` reads the **context object**, such as the current retry count.",
+      "steps": [
+        {
+          "text": "Open **Step Functions** → **State machines** → **Create state machine**. Choose **Create from blank**, **State machine name** `lab-sfn-orders`, **State machine type** `Standard`, and **Continue**."
+        },
+        {
+          "text": "Switch the editor to **Code**, replace the definition with this one, and replace both `REPLACE_WITH_FUNCTION_ARN` with your **Function ARN**.",
+          "code": {
+            "language": "json",
+            "title": "lab-sfn-orders definition",
+            "content": "{\n  \"Comment\": \"Validate, save, charge and record an order\",\n  \"StartAt\": \"Validate\",\n  \"States\": {\n    \"Validate\": {\n      \"Type\": \"Task\",\n      \"Resource\": \"arn:aws:states:::lambda:invoke\",\n      \"Parameters\": {\n        \"FunctionName\": \"REPLACE_WITH_FUNCTION_ARN\",\n        \"Payload\": { \"step\": \"validate\", \"order.$\": \"$\" }\n      },\n      \"OutputPath\": \"$.Payload\",\n      \"Next\": \"Save\"\n    },\n    \"Save\": {\n      \"Type\": \"Task\",\n      \"Resource\": \"arn:aws:states:::dynamodb:putItem\",\n      \"Parameters\": {\n        \"TableName\": \"lab-sfn-orders\",\n        \"Item\": {\n          \"orderId\": { \"S.$\": \"$.orderId\" },\n          \"status\": { \"S\": \"RECEIVED\" },\n          \"amountCents\": { \"N.$\": \"States.JsonToString($.amountCents)\" }\n        }\n      },\n      \"ResultPath\": null,\n      \"Next\": \"Charge\"\n    },\n    \"Charge\": {\n      \"Type\": \"Task\",\n      \"Resource\": \"arn:aws:states:::lambda:invoke\",\n      \"Parameters\": {\n        \"FunctionName\": \"REPLACE_WITH_FUNCTION_ARN\",\n        \"Payload\": { \"step\": \"charge\", \"order.$\": \"$\", \"retryCount.$\": \"$$.State.RetryCount\" }\n      },\n      \"ResultSelector\": { \"chargeId.$\": \"$.Payload.chargeId\", \"attempts.$\": \"$.Payload.attempts\" },\n      \"ResultPath\": \"$.payment\",\n      \"Retry\": [\n        {\n          \"ErrorEquals\": [\"PaymentGatewayTimeout\"],\n          \"IntervalSeconds\": 2,\n          \"BackoffRate\": 2,\n          \"MaxAttempts\": 3\n        }\n      ],\n      \"Catch\": [\n        {\n          \"ErrorEquals\": [\"States.ALL\"],\n          \"ResultPath\": \"$.error\",\n          \"Next\": \"MarkFailed\"\n        }\n      ],\n      \"Next\": \"MarkPaid\"\n    },\n    \"MarkPaid\": {\n      \"Type\": \"Task\",\n      \"Resource\": \"arn:aws:states:::dynamodb:updateItem\",\n      \"Parameters\": {\n        \"TableName\": \"lab-sfn-orders\",\n        \"Key\": { \"orderId\": { \"S.$\": \"$.orderId\" } },\n        \"UpdateExpression\": \"SET #s = :s\",\n        \"ExpressionAttributeNames\": { \"#s\": \"status\" },\n        \"ExpressionAttributeValues\": { \":s\": { \"S\": \"PAID\" } }\n      },\n      \"ResultPath\": null,\n      \"Next\": \"Done\"\n    },\n    \"MarkFailed\": {\n      \"Type\": \"Task\",\n      \"Resource\": \"arn:aws:states:::dynamodb:updateItem\",\n      \"Parameters\": {\n        \"TableName\": \"lab-sfn-orders\",\n        \"Key\": { \"orderId\": { \"S.$\": \"$.orderId\" } },\n        \"UpdateExpression\": \"SET #s = :s\",\n        \"ExpressionAttributeNames\": { \"#s\": \"status\" },\n        \"ExpressionAttributeValues\": { \":s\": { \"S\": \"PAYMENT_FAILED\" } }\n      },\n      \"ResultPath\": null,\n      \"Next\": \"PaymentFailed\"\n    },\n    \"Done\": { \"Type\": \"Succeed\" },\n    \"PaymentFailed\": { \"Type\": \"Fail\", \"Error\": \"PaymentFailed\", \"Cause\": \"The card was declined\" }\n  }\n}"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "If the editor shows a query language setting, keep **JSONPath** for this definition. Switch to **Design** to see the graph: Validate → Save → Charge → MarkPaid → Done, with a catch arrow from Charge to MarkFailed → PaymentFailed."
+          }
+        },
+        {
+          "text": "Open the **Config** tab. Under **Permissions**, keep **Create new role** (the console builds a policy that allows invoking `lab-sfn-worker` and writing to `lab-sfn-orders`). Choose **Create**, and confirm the role creation."
+        }
+      ],
+      "verify": "`lab-sfn-orders` appears with **Type** `Standard`; its **Details** list an execution role named like `StepFunctions-lab-sfn-orders-role-…`, whose policies cover Lambda invoke and DynamoDB."
+    },
+    {
+      "id": "happy-path",
+      "title": "Run a successful order",
+      "goal": "Start an execution with a good card and follow it in the graph and the event history.",
+      "why": "**Standard** workflows record every step for 90 days, run up to a year, and run each step **exactly once** (unless you retry). The **graph inspector** shows each state's input and output, which is the fastest way to debug paths.",
+      "steps": [
+        {
+          "text": "On the state machine, choose **Start execution**, enter **Name** `order-1001`, paste this input and choose **Start execution**.",
+          "code": {
+            "language": "json",
+            "title": "order-1001",
+            "content": "{\n  \"orderId\": \"o-1001\",\n  \"amountCents\": 2400,\n  \"card\": \"visa-ok\"\n}"
+          }
+        },
+        {
+          "text": "In the **Graph view**, select **Charge** and look at **Input** and **Output** in the panel: the output keeps the order and adds `payment` with `chargeId` and `attempts` 1."
+        },
+        { "text": "Open **DynamoDB** → **Explore items** → `lab-sfn-orders`." }
+      ],
+      "verify": "The execution **Status** is `Succeeded` with every state green. The table has `o-1001` with **status** `PAID` and **amountCents** `2400`."
+    },
+    {
+      "id": "retries",
+      "title": "Watch retries with backoff",
+      "goal": "Run an order with a flaky gateway and see two retries before the charge succeeds.",
+      "why": "`Retry` reruns the state for matching errors: here up to 3 more times, waiting 2 s, then 4 s (`BackoffRate` 2), and you can add `MaxDelaySeconds` and `JitterStrategy`. Only retry errors that are transient and safe to repeat; charging twice must be prevented by an idempotency key in a real payment call.",
+      "steps": [
+        {
+          "text": "Start an execution named `order-1002` with this input.",
+          "code": {
+            "language": "json",
+            "title": "order-1002",
+            "content": "{\n  \"orderId\": \"o-1002\",\n  \"amountCents\": 1800,\n  \"card\": \"flaky\"\n}"
+          }
+        },
+        {
+          "text": "When it finishes, open **Events** (the table view below the graph) and filter for **Charge**: find two `TaskFailed` events with error `PaymentGatewayTimeout`, about 2 and 4 seconds apart, then `TaskSucceeded`."
+        },
+        {
+          "text": "Open the worker's CloudWatch logs (**Lambda** → `lab-sfn-worker` → **Monitor** → **View CloudWatch logs**)."
+        }
+      ],
+      "verify": "The execution `Succeeded`; the **Charge** output shows `\"attempts\": 3`; the logs show `Charging o-1002, attempt 1`, `2` and `3`; `o-1002` is `PAID`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a declined card and an invalid order",
+      "goal": "See a caught error take the compensation path, and an uncaught one fail the execution.",
+      "why": "`Catch` turns an error into a transition: here to **MarkFailed**, with the error stored at `$.error` by `ResultPath`, so the record isn't left as `RECEIVED`. Errors with no matching `Catch` fail the whole execution. `States.ALL` matches any error; list specific errors first when they need different handling.",
+      "steps": [
+        {
+          "text": "Start `order-1003` with this input.",
+          "code": {
+            "language": "json",
+            "title": "order-1003",
+            "content": "{\n  \"orderId\": \"o-1003\",\n  \"amountCents\": 5000,\n  \"card\": \"declined\"\n}"
+          }
+        },
+        {
+          "text": "Start `order-1004` with an invalid amount.",
+          "code": {
+            "language": "json",
+            "title": "order-1004",
+            "content": "{\n  \"orderId\": \"o-1004\",\n  \"amountCents\": 0,\n  \"card\": \"visa-ok\"\n}"
+          }
+        },
+        { "text": "Compare both executions' graphs and look at `lab-sfn-orders` in DynamoDB." }
+      ],
+      "verify": "`order-1003` ends `Failed` with error `PaymentFailed` after passing through **MarkFailed**; the **MarkFailed** input contains `error` with `\"Error\": \"CardDeclined\"`, and `o-1003` is `PAYMENT_FAILED` (no retries: `CardDeclined` isn't in the `Retry` list). `order-1004` fails at **Validate** with `InvalidOrder` and nothing is written for `o-1004`."
+    },
+    {
+      "id": "express",
+      "title": "Compare with an Express workflow",
+      "goal": "Create `lab-sfn-orders-express` from the same definition with logging, run it and find its history in CloudWatch Logs.",
+      "why": "**Express** workflows run up to 5 minutes at very high rates, are billed by requests and duration instead of per transition, and run steps **at least once** (asynchronous) or at most once (synchronous). They keep no history in Step Functions: you see executions through CloudWatch Logs. Use Standard for long, auditable business processes; Express for high-volume, short event processing.",
+      "steps": [
+        {
+          "text": "Open `lab-sfn-orders` → **Actions** → **Copy to new**. Set **State machine name** `lab-sfn-orders-express` and **Type** `Express`."
+        },
+        {
+          "text": "In **Config** → **Logging**, set **Log level** `ALL`, select **Include execution data**, and keep the new log group the console suggests. Keep **Create new role** and choose **Create**."
+        },
+        {
+          "text": "Choose **Start execution** with name `express-1005` and this input.",
+          "code": {
+            "language": "json",
+            "title": "express-1005",
+            "content": "{\n  \"orderId\": \"o-1005\",\n  \"amountCents\": 900,\n  \"card\": \"flaky\"\n}"
+          }
+        },
+        {
+          "text": "Open the state machine's **Logging** or **Monitoring** tab and follow the link to its log group, or open **CloudWatch** → **Log groups** → `/aws/vendedlogs/states/lab-sfn-orders-express-Logs` (the name may vary slightly)."
+        }
+      ],
+      "verify": "The log group has entries for `o-1005`, including `TaskFailed` with `PaymentGatewayTimeout` and the final `ExecutionSucceeded`, and `o-1005` is `PAID`. The Express state machine has no 90-day execution list like the Standard one."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Resources aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Creating the state machine fails with `Invalid State Machine Definition`.",
+      "cause": "The JSON was changed while pasting, or a placeholder is still in it.",
+      "fix": "Paste the definition again and replace only the two `REPLACE_WITH_FUNCTION_ARN` values."
+    },
+    {
+      "symptom": "An execution fails at the first state with `Lambda.AWSLambdaException` or `AccessDenied`.",
+      "cause": "The role doesn't allow invoking the function (ARN mistyped), or the role was just created.",
+      "fix": "Check the Function ARN in the definition; wait ~10 seconds after creating the role and start a new execution."
+    },
+    {
+      "symptom": "**Save** fails with `AccessDeniedException ... dynamodb:PutItem`.",
+      "cause": "The table name in the definition doesn't match, so the generated policy covers another table.",
+      "fix": "Use `lab-sfn-orders` exactly, or add `dynamodb:PutItem` and `dynamodb:UpdateItem` on the table to the role."
+    },
+    {
+      "symptom": "**Save** fails with a `ValidationException` about the number attribute.",
+      "cause": "`amountCents` was sent as a string or is missing.",
+      "fix": "Send `amountCents` as a JSON number, as in the sample inputs."
+    },
+    {
+      "symptom": "The flaky order isn't retried and goes straight to **MarkFailed**.",
+      "cause": "The error name in `Retry` doesn't match the exception's class name.",
+      "fix": "Keep `PaymentGatewayTimeout` spelled the same in the code and in `ErrorEquals`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Step Functions** → **State machines**: select `lab-sfn-orders` and `lab-sfn-orders-express`, choose **Delete** and confirm."
+    },
+    { "text": "**Lambda** → **Functions**: delete `lab-sfn-worker`." },
+    { "text": "**DynamoDB** → **Tables**: delete `lab-sfn-orders`." },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete `/aws/lambda/lab-sfn-worker` and the `/aws/vendedlogs/states/lab-sfn-orders-express…` group."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete the roles starting with `StepFunctions-lab-sfn-orders` and `lab-sfn-worker-role-`; in **Policies**, delete the policies the console created for them today (their names contain `lab-sfn` or the role names)."
+    },
+    {
+      "text": "Search for `lab-sfn` in Step Functions, Lambda, DynamoDB, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Step Functions Standard",
+      "usage": "About 40 state transitions",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (4,000 transitions a month), otherwise $0.025 per 1,000"
+    },
+    {
+      "service": "Step Functions Express",
+      "usage": "1 execution of a few seconds",
+      "freeTier": false,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "AWS Lambda and DynamoDB",
+      "usage": "A dozen invocations and writes",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    },
+    {
+      "service": "Amazon CloudWatch Logs",
+      "usage": "A few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "An order process waits up to 30 days for a human approval and must be auditable. Standard or Express?",
+      "answer": "Standard: up to one year, exactly-once steps and 90 days of execution history."
+    },
+    {
+      "question": "You process 50,000 IoT events per second, each in under a second. Standard or Express?",
+      "answer": "Express: high throughput, priced per request and duration, up to 5 minutes."
+    },
+    {
+      "question": "How do you retry a payment timeout 3 times with growing waits, but never retry a declined card?",
+      "answer": "A `Retry` entry with `ErrorEquals` the timeout error, `IntervalSeconds`, `BackoffRate` and `MaxAttempts`, and a `Catch` (without retry) for the declined error."
+    },
+    {
+      "question": "A state's output replaces your input, but you need both. What field fixes it?",
+      "answer": "`ResultPath`, e.g. `\"$.payment\"` to add the result to the input, or `null` to discard the result and keep the input."
+    },
+    {
+      "question": "How can a workflow write to DynamoDB without a Lambda function?",
+      "answer": "With a direct service integration Task, e.g. `arn:aws:states:::dynamodb:putItem`."
+    }
+  ],
+  "extensions": [
+    "Add a **Choice** state after **Validate** that sends orders over 10,000 cents to a **Wait** state of 10 seconds (a manual review placeholder).",
+    "Process a list of orders with a **Map** state and set **MaxConcurrency** to 2.",
+    "Trigger `lab-sfn-orders` from an EventBridge rule or an API Gateway `StartExecution` integration, so new orders start workflows automatically."
+  ]
+}

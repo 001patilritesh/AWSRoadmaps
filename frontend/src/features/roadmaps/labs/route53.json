@@ -1,0 +1,367 @@
+{
+  "service": "route53",
+  "title": "Amazon Route 53 — Records, alias at the apex, weighted and failover routing",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $1.25 at most; $0 for the hosted zone if you delete it within 12 hours",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A travel agency is moving `lab-route53-demo.com` to Route 53. You'll build its hosted zone: basic records, the bare domain pointing at `www` with an alias, a new API version getting 20% of traffic with weighted routing, and a status page that fails over to a backup when a health check fails. You'll check every answer with the console's **Test record** tool, so you don't need to own or register the domain.",
+    "learn": [
+      "Know the common record types: A, AAAA, CNAME, MX, TXT, NS and SOA",
+      "Use an alias record at the zone apex, where a CNAME isn't allowed",
+      "Pick a routing policy: simple, weighted, failover, latency, geolocation, geoproximity, multivalue, IP-based",
+      "Split traffic with weighted records",
+      "Fail over automatically with a health check",
+      "Test answers directly against Route 53's name servers"
+    ],
+    "services": [
+      {
+        "name": "Amazon Route 53",
+        "role": "Public hosted zone, records, routing policies, health check, Test record tool"
+      },
+      {
+        "name": "Route 53 health checks",
+        "role": "Probe an HTTPS endpoint and drive the failover record"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/route53/architecture.png",
+      "alt": "You query the hosted zone with the Test record tool; the apex alias points to www, the api name answers with weighted records 80/20, and the status name answers with the primary while its health check passes and with the secondary when it fails."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(Test record tool)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "zone",
+        "label": "lab-route53-demo.com\n(public hosted zone)",
+        "icon": "route53",
+        "diagramIcon": "aws.network.Route53HostedZone",
+        "group": ["Amazon Route 53 (global)"]
+      },
+      {
+        "id": "www",
+        "label": "www A 192.0.2.10\napex → alias www",
+        "icon": "route53",
+        "diagramIcon": "aws.network.Route53",
+        "group": ["Amazon Route 53 (global)", "Records"]
+      },
+      {
+        "id": "api",
+        "label": "api weighted\nv1 80 / v2 20",
+        "icon": "route53",
+        "diagramIcon": "aws.network.Route53",
+        "group": ["Amazon Route 53 (global)", "Records"]
+      },
+      {
+        "id": "status",
+        "label": "status failover\nprimary / secondary",
+        "icon": "route53",
+        "diagramIcon": "aws.network.Route53",
+        "group": ["Amazon Route 53 (global)", "Records"]
+      },
+      {
+        "id": "check",
+        "label": "lab-route53-primary-check",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchAlarm",
+        "group": ["Amazon Route 53 (global)"]
+      },
+      {
+        "id": "endpoint",
+        "label": "https://aws.amazon.com\n(probed endpoint)",
+        "diagramIcon": "aws.general.InternetAlt1"
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "zone", "label": "DNS query (Test record)" },
+      { "from": "zone", "to": "www", "label": "A / alias" },
+      { "from": "zone", "to": "api", "label": "Weighted answer" },
+      { "from": "zone", "to": "status", "label": "Failover answer" },
+      { "from": "check", "to": "endpoint", "label": "HTTPS probes", "kind": "logs" },
+      { "from": "check", "to": "status", "label": "Unhealthy → secondary", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Route 53).",
+    "Sign in to the AWS Management Console. Route 53 is global, so the region selector shows **Global** on its pages; nothing in this lab depends on a region.",
+    "You don't need to own `lab-route53-demo.com`: you'll query Route 53's own name servers with **Test record**, and the domain is never delegated to them. Don't use a domain you really run.",
+    "Every resource in this lab is named `lab-route53` or starts with `lab-route53-`, so you can find and delete them all at the end.",
+    "A hosted zone costs $0.50 per month but nothing if deleted within 12 hours; a health check on a non-AWS endpoint costs up to $0.75 per month. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "hosted-zone",
+      "title": "Create the hosted zone",
+      "goal": "Create the public hosted zone `lab-route53-demo.com` and look at its NS and SOA records.",
+      "why": "A hosted zone holds the records for one domain. Route 53 gives each public zone four name servers in different top-level domains; to make the internet use them you'd set those as the domain's name servers at the registrar (delegation).",
+      "steps": [
+        {
+          "text": "In the console search bar, type **Route 53** and open it. Choose **Hosted zones** → **Create hosted zone**."
+        },
+        {
+          "text": "Enter these values and choose **Create hosted zone**.",
+          "fields": [
+            { "field": "Domain name", "value": "lab-route53-demo.com" },
+            { "field": "Description", "value": "Route 53 lab" },
+            { "field": "Type", "value": "Public hosted zone" }
+          ]
+        },
+        {
+          "text": "Look at the two records Route 53 created: **NS** (the four name servers) and **SOA** (the zone's authority and timers).",
+          "callout": {
+            "kind": "note",
+            "text": "**Name servers** — the four values of the NS record, e.g. `ns-123.awsdns-15.com`."
+          }
+        }
+      ],
+      "verify": "**Hosted zones** lists `lab-route53-demo.com` of **Type** `Public` with **Record count** `2`."
+    },
+    {
+      "id": "basic-records",
+      "title": "Create basic records",
+      "goal": "Create an A record for `www`, a CNAME for `blog`, an MX and a TXT record, and test them.",
+      "why": "**A** maps a name to IPv4 (**AAAA** to IPv6); **CNAME** points a name to another name; **MX** names mail servers with priorities; **TXT** holds text such as domain-ownership proofs or SPF. **TTL** is how long resolvers cache the answer. The `192.0.2.x` addresses are reserved for documentation, so nothing real is reached.",
+      "steps": [
+        {
+          "text": "In the zone, choose **Create record** and create these four records one at a time (choose **Add another record** between them, then **Create records**). Leave **Routing policy** `Simple routing`.",
+          "fields": [
+            { "field": "www — Record type A", "value": "Value 192.0.2.10, TTL 300" },
+            {
+              "field": "blog — Record type CNAME",
+              "value": "Value www.lab-route53-demo.com, TTL 300"
+            },
+            {
+              "field": "(empty name) — Record type MX",
+              "value": "Value 10 mail.lab-route53-demo.com, TTL 3600"
+            },
+            {
+              "field": "(empty name) — Record type TXT",
+              "value": "Value \"lab-route53-verification=abc123\", TTL 300"
+            }
+          ]
+        },
+        {
+          "text": "Choose **Test record** (top right of the zone's page). Enter **Record name** `blog`, **Type** `CNAME` and choose **Get response**. Then test `www` with type `A`.",
+          "callout": {
+            "kind": "tip",
+            "text": "**Test record** asks Route 53's name servers directly, without caching, so you see changes immediately."
+          }
+        }
+      ],
+      "verify": "The zone lists 6 records. **Test record** shows **DNS response code** `No Error (NOERROR)` with `www.lab-route53-demo.com` for `blog` (CNAME) and `192.0.2.10` for `www` (A)."
+    },
+    {
+      "id": "apex-alias",
+      "title": "Point the bare domain at www with an alias",
+      "goal": "Try a CNAME at the apex, see it refused, then create an alias A record instead.",
+      "why": "The zone apex (`lab-route53-demo.com` itself) already has NS and SOA records, and DNS forbids a CNAME next to other records. A Route 53 **alias** is answered as a normal A/AAAA record, can sit at the apex, has no TTL of its own and costs nothing to query when it targets AWS resources: CloudFront, ALB/NLB, API Gateway, S3 website endpoints, Elastic Beanstalk, VPC endpoints or another record in the same zone.",
+      "steps": [
+        {
+          "text": "Choose **Create record**, leave **Record name** empty, choose **Record type** `CNAME`, **Value** `www.lab-route53-demo.com` and choose **Create records**. It fails with an error that a CNAME isn't permitted at the apex."
+        },
+        {
+          "text": "Change the same form: **Record type** `A`, turn on **Alias**, **Route traffic to** `Alias to another record in this hosted zone`, choose `www.lab-route53-demo.com`, set **Evaluate target health** `No`, and choose **Create records**."
+        },
+        {
+          "text": "Choose **Test record**, leave **Record name** empty, **Type** `A`, and choose **Get response**."
+        }
+      ],
+      "verify": "The CNAME at the apex is rejected; the alias is created and **Test record** for `lab-route53-demo.com` type `A` returns `192.0.2.10`, the same as `www`."
+    },
+    {
+      "id": "weighted",
+      "title": "Send 20% of API traffic to v2 with weighted routing",
+      "goal": "Create two weighted A records for `api`, 80 and 20, and see the split.",
+      "why": "Weighted routing returns each record in proportion to its weight over many queries: useful for canary releases and A/B tests. Records with the same name and type need a unique **Record ID**. Weight `0` takes a record out of rotation without deleting it.",
+      "steps": [
+        {
+          "text": "Choose **Create record** and create the first weighted record.",
+          "fields": [
+            { "field": "Record name", "value": "api" },
+            { "field": "Record type", "value": "A" },
+            { "field": "Value", "value": "192.0.2.21" },
+            { "field": "TTL", "value": "60" },
+            { "field": "Routing policy", "value": "Weighted" },
+            { "field": "Weight", "value": "80" },
+            { "field": "Record ID", "value": "lab-route53-api-v1" }
+          ]
+        },
+        {
+          "text": "Choose **Add another record** and create the second one with **Record name** `api`, **Type** `A`, **Value** `192.0.2.22`, **TTL** `60`, **Routing policy** `Weighted`, **Weight** `20`, **Record ID** `lab-route53-api-v2`. Choose **Create records**."
+        },
+        {
+          "text": "Open **Test record**, enter **Record name** `api`, **Type** `A`, and choose **Get response** 10 times, counting how often each address comes back."
+        }
+      ],
+      "verify": "Most answers are `192.0.2.21` and roughly one in five is `192.0.2.22`. (Ten tries is a small sample: 7–10 v1 answers are all normal.)"
+    },
+    {
+      "id": "health-check",
+      "title": "Create a health check",
+      "goal": "Create `lab-route53-primary-check`, which probes `https://aws.amazon.com/` and is healthy.",
+      "why": "Route 53 health checkers in many locations probe the endpoint; it's healthy if enough of them get a 2xx or 3xx response within the timeout. Failover, weighted and other policies can skip records whose health check fails. Health checks can also watch a CloudWatch alarm or combine other checks (calculated).",
+      "steps": [
+        { "text": "In the left menu choose **Health checks** → **Create health check**." },
+        {
+          "text": "Enter these values, choose **Next**, leave **Create alarm** `No` and choose **Create health check**.",
+          "fields": [
+            { "field": "Name", "value": "lab-route53-primary-check" },
+            { "field": "What to monitor", "value": "Endpoint" },
+            { "field": "Specify endpoint by", "value": "Domain name" },
+            { "field": "Protocol", "value": "HTTPS" },
+            { "field": "Domain name", "value": "aws.amazon.com" },
+            { "field": "Port", "value": "443" },
+            { "field": "Path", "value": "/" },
+            { "field": "Request interval", "value": "Standard (30 seconds)" },
+            { "field": "Failure threshold", "value": "3" }
+          ],
+          "callout": {
+            "kind": "warning",
+            "text": "Health checks are billed monthly ($0.75 for non-AWS endpoints). Delete it in **Cleanup** the same day; leave **Fast interval** and the optional features off, as they cost more."
+          }
+        }
+      ],
+      "verify": "After 1–2 minutes, **Health checks** shows `lab-route53-primary-check` with **Status** `Healthy`; its **Health checkers** tab lists checkers in several regions reporting `Success: HTTP Status Code 200` (or a 3xx)."
+    },
+    {
+      "id": "failover",
+      "title": "Create failover records for the status page",
+      "goal": "Create a primary record tied to the health check and a secondary backup for `status`.",
+      "why": "Failover routing answers with the **primary** while its health check is healthy and with the **secondary** otherwise. Use a short TTL so clients pick up the change quickly. This is the classic active-passive setup, for example a static S3 site as the backup of an application.",
+      "steps": [
+        {
+          "text": "Back in the hosted zone, choose **Create record** and enter the primary.",
+          "fields": [
+            { "field": "Record name", "value": "status" },
+            { "field": "Record type", "value": "A" },
+            { "field": "Value", "value": "192.0.2.31" },
+            { "field": "TTL", "value": "60" },
+            { "field": "Routing policy", "value": "Failover" },
+            { "field": "Failover record type", "value": "Primary" },
+            { "field": "Health check ID", "value": "lab-route53-primary-check" },
+            { "field": "Record ID", "value": "lab-route53-status-primary" }
+          ]
+        },
+        {
+          "text": "Choose **Add another record**: **Record name** `status`, **Type** `A`, **Value** `198.51.100.32`, **TTL** `60`, **Routing policy** `Failover`, **Failover record type** `Secondary`, no health check, **Record ID** `lab-route53-status-secondary`. Choose **Create records**."
+        },
+        { "text": "Use **Test record** for **Record name** `status`, **Type** `A`." }
+      ],
+      "verify": "**Test record** for `status` returns `192.0.2.31`, the primary, every time."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: fail the primary",
+      "goal": "Point the health check at a page that doesn't exist, and watch `status` fail over to the secondary.",
+      "why": "Any response of 400 or above counts as a failure. After **failure threshold** consecutive failures the checkers mark the endpoint unhealthy, and Route 53 stops returning the primary: no one has to change DNS by hand during an outage.",
+      "steps": [
+        {
+          "text": "Open **Health checks**, select `lab-route53-primary-check` → **Edit health check**, change **Path** to `/lab-route53-missing-page` and choose **Save**."
+        },
+        {
+          "text": "Wait 2–3 minutes, refreshing the list, until **Status** is `Unhealthy`. Its **Health checkers** tab shows `Failure: HTTP Status Code 404`."
+        },
+        { "text": "In the hosted zone, use **Test record** for `status` type `A` again." },
+        {
+          "text": "Repair: edit the health check back to **Path** `/`. Once it's `Healthy`, test `status` again."
+        }
+      ],
+      "verify": "While the check is `Unhealthy`, `status` returns the secondary `198.51.100.32`; after the repair it returns the primary `192.0.2.31` again."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Creating a record fails with `RRSet of type CNAME ... is not permitted at apex`.",
+      "cause": "You tried a CNAME on the bare domain (expected in the alias task).",
+      "fix": "Use an **Alias** A record for the apex."
+    },
+    {
+      "symptom": "Creating a weighted or failover record fails with `Duplicate Resource Record` or `Record ID must be unique`.",
+      "cause": "Two records with the same name and type have the same **Record ID**, or one of them uses simple routing.",
+      "fix": "Give each record its own **Record ID**; records sharing a name and type must all use the same routing policy."
+    },
+    {
+      "symptom": "`dig` or `nslookup` on your computer doesn't find `lab-route53-demo.com`.",
+      "cause": "The domain isn't delegated to your hosted zone, so the public DNS never asks Route 53.",
+      "fix": "That's expected in this lab: use **Test record**, which queries the zone's name servers directly."
+    },
+    {
+      "symptom": "The health check stays `Unhealthy` from the start.",
+      "cause": "A typo in the domain name, path or port, or protocol HTTP on port 443.",
+      "fix": "Edit it: **Protocol** `HTTPS`, **Domain name** `aws.amazon.com`, **Port** `443`, **Path** `/`."
+    },
+    {
+      "symptom": "`status` still returns the primary although the check is `Unhealthy`.",
+      "cause": "The primary record has no health check attached.",
+      "fix": "Edit the `lab-route53-status-primary` record and select **Health check ID** `lab-route53-primary-check`."
+    },
+    {
+      "symptom": "A TXT record is rejected.",
+      "cause": "TXT values must be in double quotes.",
+      "fix": "Enter the value as `\"lab-route53-verification=abc123\"`, quotes included."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Route 53** → **Hosted zones** → `lab-route53-demo.com`: select every record except the **NS** and **SOA** records (www, blog, MX, TXT, the apex alias, both `api` and both `status` records), choose **Delete records** and confirm."
+    },
+    {
+      "text": "Go back to **Hosted zones**, select `lab-route53-demo.com`, choose **Delete**, type `delete` and confirm."
+    },
+    {
+      "text": "**Health checks**: select `lab-route53-primary-check`, choose **Delete health check** and confirm."
+    },
+    {
+      "text": "Search for `lab-route53` in **Hosted zones** and **Health checks** to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Route 53 hosted zone",
+      "usage": "1 public hosted zone for less than 12 hours",
+      "freeTier": false,
+      "cost": "$0.00 if deleted within 12 hours, otherwise $0.50 for the month"
+    },
+    {
+      "service": "Route 53 health check",
+      "usage": "1 HTTPS check on a non-AWS endpoint, standard interval",
+      "freeTier": false,
+      "cost": "**Up to $0.75** (monthly price)"
+    },
+    {
+      "service": "Route 53 queries",
+      "usage": "A few dozen Test record queries",
+      "freeTier": false,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Why can you point `example.com` at a load balancer with an alias record but not with a CNAME?",
+      "answer": "The apex already has NS and SOA records and DNS forbids a CNAME alongside other records; an alias is answered as a plain A/AAAA record, so it's allowed."
+    },
+    {
+      "question": "You want 5% of users on a new version, adjustable without redeploying. Which routing policy?",
+      "answer": "Weighted routing, for example weights 95 and 5."
+    },
+    {
+      "question": "Users should get the region with the lowest network delay to them. Which policy, and which one if instead it must depend on the user's country?",
+      "answer": "Latency-based routing; geolocation routing for country or continent."
+    },
+    {
+      "question": "Which policy answers with up to eight healthy records chosen at random?",
+      "answer": "Multivalue answer routing."
+    },
+    {
+      "question": "What makes a failover record switch to the secondary?",
+      "answer": "The health check attached to the primary record becoming unhealthy (or, for an alias, the target's health with Evaluate target health on)."
+    }
+  ],
+  "extensions": [
+    "Add two **geolocation** records for `shop` (Europe and Default) and use **Test record** with an **EDNS0 client subnet IP** from Europe and one from elsewhere.",
+    "Create a **private hosted zone** for `lab.internal` attached to your default VPC and resolve it from an EC2 instance.",
+    "Point an alias at an S3 static website bucket named exactly like a record, with **Evaluate target health** on."
+  ]
+}

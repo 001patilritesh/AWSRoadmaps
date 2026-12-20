@@ -1,0 +1,382 @@
+{
+  "service": "apigateway",
+  "title": "Amazon API Gateway — A REST API with mocks, validation, an authorizer, stages and caching",
+  "level": "intermediate",
+  "durationMinutes": 90,
+  "estimatedCost": "Under $0.05 if you clean up the same day (the stage cache is billed by the hour)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A quotes app needs a public API: a health check that never touches the backend, a `GET` that returns a random quote to callers with a token, and a `POST` that only accepts well-formed quotes. You'll build it as an API Gateway REST API in front of Lambda, deploy it to `dev` and `prod` stages that differ by a stage variable, then cache and throttle `prod`.",
+    "learn": [
+      "Choose between REST APIs, HTTP APIs and WebSocket APIs",
+      "Return a response from a mock integration without a backend",
+      "Validate request bodies with a model, and reshape them with a mapping template",
+      "Compare Lambda proxy and custom (non-proxy) integrations",
+      "Protect a method with a Lambda request authorizer",
+      "Use stages and stage variables, and turn on caching and throttling"
+    ],
+    "services": [
+      {
+        "name": "Amazon API Gateway (REST API)",
+        "role": "Resources, methods, integrations, authorizer, stages, cache and throttling"
+      },
+      { "name": "AWS Lambda", "role": "The quotes backend and the authorizer" },
+      { "name": "Amazon CloudWatch Logs", "role": "The functions' logs" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/apigateway/architecture.png",
+      "alt": "Your browser calls the dev or prod stage of the REST API; /health is answered by a mock, GET /quotes is checked by a Lambda authorizer and sent to the quotes function through a proxy integration, POST /quotes is validated and mapped before reaching the same function; prod adds a cache and throttling, which rejects bursts with 429."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "Your browser\n(and the console Test tab)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "api",
+        "label": "lab-apigw-quotes\n(stages dev, prod)",
+        "icon": "apigateway",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "mock",
+        "label": "GET /health\n(mock integration)",
+        "icon": "apigateway",
+        "diagramIcon": "aws.general.General",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "authorizer",
+        "label": "lab-apigw-authorizer\n(?token=)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "fn",
+        "label": "lab-apigw-quotes-fn",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "cache",
+        "label": "prod stage cache\n(0.5 GB, TTL 60 s)",
+        "icon": "elasticache",
+        "diagramIcon": "aws.database.ElasticacheCacheNode",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "api", "label": "HTTPS request" },
+      { "from": "api", "to": "mock", "label": "/health" },
+      { "from": "api", "to": "authorizer", "label": "Authorize GET /quotes" },
+      { "from": "api", "to": "cache", "label": "prod: cached GET" },
+      { "from": "api", "to": "fn", "label": "Proxy GET / mapped POST" },
+      { "from": "api", "to": "learner", "label": "401 / 400 / 429", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to API Gateway, Lambda, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-apigw` or starts with `lab-apigw-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "The API cache in the last tasks is billed by the hour ($0.02 per hour for 0.5 GB). Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "functions",
+      "title": "Create the backend and the authorizer functions",
+      "goal": "Create `lab-apigw-quotes-fn`, which answers both integration styles, and `lab-apigw-authorizer`.",
+      "why": "With a **Lambda proxy** integration the function receives the whole HTTP request (`httpMethod`, headers, `stageVariables`, authorizer context) and must return `statusCode`, `headers` and `body`. With a **custom** integration API Gateway sends whatever the mapping template builds and wraps the function's return value itself.",
+      "steps": [
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch**: **Function name** `lab-apigw-quotes-fn`, **Runtime** Python 3.14 (or the newest Python 3 listed), **Architecture** `arm64`, default execution role. Replace `lambda_function.py` with this code and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lab-apigw-quotes-fn",
+            "content": "import json\nimport random\nimport time\n\nQUOTES = [\n    \"Simplicity is prerequisite for reliability.\",\n    \"Make it work, make it right, make it fast.\",\n    \"Everything fails, all the time.\",\n]\n\n\ndef lambda_handler(event, context):\n    if \"httpMethod\" in event:  # Lambda proxy integration: GET /quotes\n        stage_variables = event.get(\"stageVariables\") or {}\n        authorizer = event[\"requestContext\"].get(\"authorizer\") or {}\n        body = {\n            \"quote\": random.choice(QUOTES),\n            \"environment\": stage_variables.get(\"environment\"),\n            \"plan\": authorizer.get(\"plan\"),\n            \"generatedAt\": time.strftime(\"%H:%M:%S\", time.gmtime()),\n        }\n        return {\"statusCode\": 200, \"headers\": {\"Content-Type\": \"application/json\"}, \"body\": json.dumps(body)}\n    # Custom integration: POST /quotes, event built by the mapping template\n    return {\"saved\": True, \"author\": event[\"author\"], \"text\": event[\"text\"],\n            \"requestId\": event[\"requestId\"], \"stage\": event[\"stage\"]}\n"
+          }
+        },
+        {
+          "text": "Create a second function `lab-apigw-authorizer` with the same settings and this code, then **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lab-apigw-authorizer",
+            "content": "def lambda_handler(event, context):\n    token = (event.get(\"queryStringParameters\") or {}).get(\"token\")\n    if token != \"let-me-in\":\n        raise Exception(\"Unauthorized\")  # API Gateway answers 401\n    return {\n        \"principalId\": \"lab-user\",\n        \"policyDocument\": {\n            \"Version\": \"2012-10-17\",\n            \"Statement\": [\n                {\"Action\": \"execute-api:Invoke\", \"Effect\": \"Allow\", \"Resource\": event[\"methodArn\"]}\n            ],\n        },\n        \"context\": {\"plan\": \"free\"},\n    }\n"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "A real authorizer would verify a JWT or look up an API client. The exception text must be exactly `Unauthorized` to get a 401; any other error gives a 500."
+          }
+        }
+      ],
+      "verify": "**Functions** lists `lab-apigw-quotes-fn` and `lab-apigw-authorizer`, both deployed."
+    },
+    {
+      "id": "api-and-mock",
+      "title": "Create the REST API and a mock health check",
+      "goal": "Create `lab-apigw-quotes` and a `GET /health` that answers from a mock integration.",
+      "why": "**REST APIs** have the full feature set: validation, mapping templates, mocks, caching, usage plans and API keys, WAF. **HTTP APIs** are cheaper and faster with JWT authorizers but fewer features; **WebSocket APIs** keep two-way connections. A **mock** integration answers from API Gateway itself: handy for health checks and for frontends before the backend exists.",
+      "steps": [
+        {
+          "text": "Open **API Gateway** → **Create API** → **REST API** → **Build**. Choose **New API**, **API name** `lab-apigw-quotes`, **API endpoint type** `Regional`, and **Create API**."
+        },
+        {
+          "text": "Choose **Create resource**, **Resource name** `health`, and **Create resource**."
+        },
+        {
+          "text": "With `/health` selected, choose **Create method**: **Method type** `GET`, **Integration type** `Mock`, and **Create method**."
+        },
+        {
+          "text": "Open the **Integration response** tab → **Edit** on the default response → **Mapping templates** → **Add mapping template**, **Content type** `application/json`, paste this template and **Save**.",
+          "code": {
+            "language": "json",
+            "title": "Mock response template",
+            "content": "{\n  \"status\": \"ok\",\n  \"checkedAt\": \"$context.requestTime\"\n}"
+          }
+        },
+        { "text": "Open the **Test** tab and choose **Test**." }
+      ],
+      "verify": "The test shows **Status** `200` and a body like `{\"status\": \"ok\", \"checkedAt\": \"10/Jun/2026:08:15:02 +0000\"}`, and the logs say no backend was called."
+    },
+    {
+      "id": "validation-mapping",
+      "title": "Validate and map POST /quotes",
+      "goal": "Add `POST /quotes` with a body model, a validator and a mapping template to a custom Lambda integration.",
+      "why": "A **model** is a JSON Schema; a **request validator** rejects bad requests with `400` before they reach (and cost) the backend. A **mapping template** (Velocity, VTL) rewrites the request: here it keeps only the fields the backend needs and adds the request ID and stage from `$context`.",
+      "steps": [
+        {
+          "text": "In the left menu choose **Models** → **Create model**: **Name** `LabQuoteInput`, **Content type** `application/json`, paste this schema and **Create**.",
+          "code": {
+            "language": "json",
+            "title": "LabQuoteInput",
+            "content": "{\n  \"$schema\": \"http://json-schema.org/draft-04/schema#\",\n  \"title\": \"LabQuoteInput\",\n  \"type\": \"object\",\n  \"required\": [\"author\", \"text\"],\n  \"properties\": {\n    \"author\": { \"type\": \"string\", \"minLength\": 1 },\n    \"text\": { \"type\": \"string\", \"minLength\": 3, \"maxLength\": 200 }\n  },\n  \"additionalProperties\": false\n}"
+          }
+        },
+        {
+          "text": "Back in **Resources**, select `/` → **Create resource**, **Resource name** `quotes` → **Create resource**. With `/quotes` selected, **Create method**: **Method type** `POST`, **Integration type** `Lambda function`, **Lambda proxy integration** off, **Lambda function** `lab-apigw-quotes-fn`, and **Create method**.",
+          "callout": {
+            "kind": "tip",
+            "text": "The console adds the permission that lets API Gateway invoke the function."
+          }
+        },
+        {
+          "text": "Open **Method request** → **Edit**: **Request validator** `Validate body`, then **Request body** → **Add model**: **Content type** `application/json`, **Model** `LabQuoteInput`. **Save**."
+        },
+        {
+          "text": "Open **Integration request** → **Edit** → **Mapping templates** → **Add mapping template**, **Content type** `application/json`, paste this template and **Save**.",
+          "code": {
+            "language": "text",
+            "title": "Integration request template",
+            "content": "{\n  \"author\": $input.json('$.author'),\n  \"text\": $input.json('$.text'),\n  \"requestId\": \"$context.requestId\",\n  \"stage\": \"$context.stage\"\n}"
+          }
+        },
+        {
+          "text": "Open the **Test** tab, set **Request body** to this valid quote and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "Valid quote",
+            "content": "{\n  \"author\": \"Grace\",\n  \"text\": \"Ship small changes often.\"\n}"
+          }
+        },
+        {
+          "text": "Test again with this invalid body.",
+          "code": {
+            "language": "json",
+            "title": "Invalid quote",
+            "content": "{\n  \"author\": \"\",\n  \"text\": \"Hi\",\n  \"likes\": 5\n}"
+          }
+        }
+      ],
+      "verify": "The valid quote returns `200` with `\"saved\": true`, your author and text, a `requestId` and `\"stage\": \"test-invoke-stage\"`. The invalid one returns `400` with `{\"message\": \"Invalid request body\"}`, and the logs show `Request body does not match model schema`; the function wasn't invoked."
+    },
+    {
+      "id": "authorizer",
+      "title": "Protect GET /quotes with a Lambda authorizer",
+      "goal": "Add `GET /quotes` as a Lambda proxy integration and require the `token` query string through an authorizer.",
+      "why": "A **Lambda authorizer** runs before the method and returns an IAM policy plus optional context (here `plan`), which API Gateway caches per identity for the TTL you choose. A **request** authorizer can read headers, query strings and stage variables; a **token** authorizer reads one header (usually a bearer token). Cognito user pool authorizers check Cognito JWTs without code.",
+      "steps": [
+        {
+          "text": "With `/quotes` selected, **Create method**: **Method type** `GET`, **Integration type** `Lambda function`, **Lambda proxy integration** on, **Lambda function** `lab-apigw-quotes-fn`, and **Create method**."
+        },
+        {
+          "text": "In the left menu choose **Authorizers** → **Create authorizer** and enter these values, then **Create authorizer** (accept the prompt that grants API Gateway permission to invoke the function).",
+          "fields": [
+            { "field": "Authorizer name", "value": "lab-apigw-token-check" },
+            { "field": "Authorizer type", "value": "Lambda" },
+            { "field": "Lambda function", "value": "lab-apigw-authorizer" },
+            { "field": "Lambda event payload", "value": "Request" },
+            { "field": "Identity source type", "value": "Query string" },
+            { "field": "Key", "value": "token" },
+            { "field": "Authorization caching", "value": "Off" }
+          ]
+        },
+        {
+          "text": "Back in **Resources**, select `GET` under `/quotes` → **Method request** → **Edit**, set **Authorization** `lab-apigw-token-check` and **Save**."
+        }
+      ],
+      "verify": "**Resources** → `/quotes` → `GET` → **Method request** shows **Authorization** `lab-apigw-token-check`. You'll call it in the next task, after deploying."
+    },
+    {
+      "id": "stages",
+      "title": "Deploy to dev and prod with stage variables",
+      "goal": "Deploy the API to `dev` and `prod`, each with its own `environment` stage variable, and call it from the browser.",
+      "why": "Changes are live only after a **deployment** to a **stage**. Each stage has its own URL, settings (logs, cache, throttling) and **stage variables**, which integrations, mapping templates and functions can read, for example to call a different Lambda alias per stage.",
+      "steps": [
+        {
+          "text": "Choose **Deploy API**, **Stage** `*New stage*`, **Stage name** `dev`, and **Deploy**. On the stage page, open **Stage variables** → **Manage stage variables** → **Add stage variable**: **Name** `environment`, **Value** `dev` → **Save**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Invoke URL** — at the top of the stage page, e.g. `https://abc123defg.execute-api.us-east-1.amazonaws.com/dev`."
+          }
+        },
+        {
+          "text": "Go back to **Resources**, choose **Deploy API** again with a new stage `prod`, and give `prod` the stage variable `environment` = `prod`."
+        },
+        {
+          "text": "In your browser, open these addresses, using your `dev` **Invoke URL**: `/health`, `/quotes`, `/quotes?token=nope`, `/quotes?token=let-me-in`. Then open `/quotes?token=let-me-in` on the `prod` URL."
+        }
+      ],
+      "verify": "`/health` returns the mock JSON. `/quotes` without a token and with `nope` return `{\"message\": \"Unauthorized\"}` (401). With `let-me-in` you get a quote with `\"environment\": \"dev\"` and `\"plan\": \"free\"` from the authorizer's context; the `prod` URL shows `\"environment\": \"prod\"`."
+    },
+    {
+      "id": "caching",
+      "title": "Cache prod's responses",
+      "goal": "Provision a 0.5 GB cache on `prod` with a 60-second TTL and see repeated calls served from it.",
+      "why": "The stage cache stores responses for the TTL (default 300 s, maximum 3600 s) so repeated requests skip the backend. By default only the path is part of the cache key; add query strings or headers as keys when they change the answer. Clients can send `Cache-Control: max-age=0` to bypass it if you allow that.",
+      "steps": [
+        {
+          "text": "Open **Stages** → `prod` → **Stage details** → **Edit**. Select **Provision API cache**, **Cache capacity** `0.5GB`, select **Default method-level caching**, set **Cache time-to-live (TTL)** `60`, and **Save**.",
+          "callout": {
+            "kind": "warning",
+            "text": "The cache is billed per hour from now on ($0.02/hour for 0.5 GB). It takes about 4 minutes to become `Available`."
+          }
+        },
+        {
+          "text": "When the cache shows `Available`, open `/quotes?token=let-me-in` on the `prod` URL and reload it several times within a minute."
+        }
+      ],
+      "verify": "On `prod`, the same quote and the same `generatedAt` come back for up to 60 seconds, then change. On `dev` every reload gives a new `generatedAt`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: throttle prod",
+      "goal": "Limit `prod` to 1 request per second and watch reloads get `429 Too Many Requests`.",
+      "why": "API Gateway throttles with a token bucket: **rate** (steady requests per second) and **burst** (how many at once). Limits apply at the account level (10,000 rps by default per region), the stage, the method, and per client with usage plans and API keys. Throttled clients get `429` and should retry with backoff.",
+      "steps": [
+        {
+          "text": "Open **Stages** → `prod` → **Stage details** → **Edit**. Under **Throttling**, keep it on and set **Rate** `1` and **Burst** `1`. Clear **Provision API cache** so every request counts, and **Save**."
+        },
+        {
+          "text": "Wait a minute, then open `/health` on the `prod` URL and reload very quickly 5–10 times."
+        },
+        { "text": "Reset **Rate** to `10000` and **Burst** to `5000` and **Save**." }
+      ],
+      "verify": "Some fast reloads return `{\"message\": \"Too Many Requests\"}` with status 429, even for the mock. After the reset every reload works."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The API or functions aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Calls return `{\"message\": \"Missing Authentication Token\"}`.",
+      "cause": "The path or method doesn't exist in the deployed stage (often a missing stage name or a change not yet deployed).",
+      "fix": "Use the full **Invoke URL** including `/dev` or `/prod`, and choose **Deploy API** after every change."
+    },
+    {
+      "symptom": "`GET /quotes` returns `500` with `Internal server error`.",
+      "cause": "The proxy integration's function returned a body that isn't a string, or the authorizer threw an error other than `Unauthorized`.",
+      "fix": "Check both functions' code and their CloudWatch logs; the authorizer must raise exactly `Exception(\"Unauthorized\")`."
+    },
+    {
+      "symptom": "Every call returns `401` even with `?token=let-me-in`.",
+      "cause": "The query string key in the authorizer isn't `token`, or authorization caching kept an old result.",
+      "fix": "Edit the authorizer: **Identity source** query string `token`, caching off; redeploy."
+    },
+    {
+      "symptom": "`POST /quotes` returns `500` with `Execution failed due to configuration error: Malformed Lambda proxy response`.",
+      "cause": "Lambda proxy integration was turned on for `POST`.",
+      "fix": "Edit the integration request and turn **Lambda proxy integration** off, keeping the mapping template."
+    },
+    {
+      "symptom": "The model can't be saved.",
+      "cause": "Model names allow only letters and digits, or the schema JSON was changed.",
+      "fix": "Name it `LabQuoteInput` and paste the schema again."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**API Gateway** → **APIs**: select `lab-apigw-quotes` → **Actions** → **Delete**, type `confirm` and delete. Its stages, cache, models and authorizer go with it."
+    },
+    {
+      "text": "**Lambda** → **Functions**: delete `lab-apigw-quotes-fn` and `lab-apigw-authorizer`."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete `/aws/lambda/lab-apigw-quotes-fn` and `/aws/lambda/lab-apigw-authorizer`."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete the roles starting with `lab-apigw-quotes-fn-role-` and `lab-apigw-authorizer-role-`, and in **Policies** their `AWSLambdaBasicExecutionRole-` policies created today."
+    },
+    {
+      "text": "Search for `lab-apigw` in API Gateway, Lambda, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "API Gateway REST API",
+      "usage": "A few hundred requests",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (1 million calls a month for 12 months), otherwise $3.50 per million"
+    },
+    {
+      "service": "API Gateway cache (0.5 GB)",
+      "usage": "About 30 minutes",
+      "freeTier": false,
+      "cost": "**$0.02 per hour**"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon CloudWatch Logs",
+      "usage": "A few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "You need request validation, mapping templates and response caching. REST API or HTTP API?",
+      "answer": "REST API; HTTP APIs don't support those features (they're cheaper and simpler, with native JWT authorizers)."
+    },
+    {
+      "question": "With a Lambda proxy integration, what must the function return?",
+      "answer": "An object with `statusCode`, optional `headers`, and `body` as a string (plus `isBase64Encoded` for binary)."
+    },
+    {
+      "question": "How can `dev` and `prod` call different Lambda aliases from one API definition?",
+      "answer": "Put the alias in a stage variable and reference it in the integration's function name, e.g. `my-fn:${stageVariables.alias}` (each alias needs an invoke permission)."
+    },
+    {
+      "question": "Clients get `429` errors at peak. What are the levers?",
+      "answer": "Raise stage, method or usage-plan throttling limits (or the account quota), add caching, and make clients retry with exponential backoff."
+    },
+    {
+      "question": "A frontend team needs a working endpoint before the backend exists. What integration do you use?",
+      "answer": "A mock integration with a mapping template that returns sample responses."
+    }
+  ],
+  "extensions": [
+    "Create a **usage plan** with an **API key** for `prod`, require the key on `GET /quotes`, and send `x-api-key` with a tool like `curl` from CloudShell.",
+    "Turn on **CloudWatch logs** and **X-Ray tracing** for `dev` and follow one request through the authorizer and the function.",
+    "Rebuild `GET /quotes` as an **HTTP API** with a JWT authorizer and compare price and features."
+  ]
+}

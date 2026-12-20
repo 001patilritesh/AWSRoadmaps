@@ -1,0 +1,814 @@
+{
+  "service": "vpc",
+  "title": "Amazon VPC — A two-tier network for a small web app",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.05 if you clean up the same day (free tier covers most of it)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "You'll build the network a small company needs for its first web app: a VPC with a public subnet for the web server and a private subnet for the database tier, an internet gateway, route tables, security groups and a network ACL. A web server answers from the internet, the private subnet reaches Amazon S3 without the internet through a free gateway endpoint, and VPC Flow Logs record every accepted and rejected connection.",
+    "learn": [
+      "Plan a VPC and its subnets with CIDR blocks",
+      "Make a subnet public with an internet gateway and a route table",
+      "Allow traffic with security groups, including referencing one security group from another",
+      "See why network ACLs are stateless and need ephemeral ports",
+      "Reach S3 privately with a gateway VPC endpoint",
+      "Troubleshoot traffic with VPC Flow Logs and CloudWatch Logs Insights"
+    ],
+    "services": [
+      {
+        "name": "Amazon VPC",
+        "role": "The network: subnets, routes, gateways, security groups, NACLs, endpoint, flow logs"
+      },
+      {
+        "name": "Amazon EC2",
+        "role": "A small web server in the public subnet, to send real traffic through the network"
+      },
+      {
+        "name": "Amazon CloudWatch Logs",
+        "role": "Stores the flow log records and queries them with Logs Insights"
+      },
+      {
+        "name": "AWS IAM",
+        "role": "A role that lets the VPC Flow Logs service write to CloudWatch Logs"
+      },
+      {
+        "name": "Amazon S3",
+        "role": "Reached from the private subnet through the gateway endpoint"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/vpc/architecture.png",
+      "alt": "Your browser reaches the web server through the internet gateway and the public subnet's network ACL; the private subnet reaches S3 through a gateway endpoint; flow logs go to CloudWatch Logs."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "Your browser",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "igw",
+        "label": "lab-vpc-igw",
+        "icon": "vpc",
+        "diagramIcon": "aws.network.InternetGateway",
+        "group": ["AWS Cloud — us-east-1", "VPC lab-vpc (10.0.0.0/16)"]
+      },
+      {
+        "id": "nacl",
+        "label": "lab-vpc-public-nacl",
+        "icon": "vpc",
+        "diagramIcon": "aws.network.Nacl",
+        "group": [
+          "AWS Cloud — us-east-1",
+          "VPC lab-vpc (10.0.0.0/16)",
+          "Public subnet 10.0.1.0/24 (us-east-1a)"
+        ]
+      },
+      {
+        "id": "web",
+        "label": "lab-vpc-web\n(lab-vpc-web-sg)",
+        "icon": "ec2",
+        "group": [
+          "AWS Cloud — us-east-1",
+          "VPC lab-vpc (10.0.0.0/16)",
+          "Public subnet 10.0.1.0/24 (us-east-1a)"
+        ]
+      },
+      {
+        "id": "private",
+        "label": "lab-vpc-private-rt",
+        "icon": "vpc",
+        "diagramIcon": "aws.network.RouteTable",
+        "group": [
+          "AWS Cloud — us-east-1",
+          "VPC lab-vpc (10.0.0.0/16)",
+          "Private subnet 10.0.2.0/24 (us-east-1a)"
+        ]
+      },
+      {
+        "id": "endpoint",
+        "label": "lab-vpc-s3-endpoint\n(gateway)",
+        "icon": "vpc",
+        "diagramIcon": "aws.network.Endpoint",
+        "group": ["AWS Cloud — us-east-1", "VPC lab-vpc (10.0.0.0/16)"]
+      },
+      {
+        "id": "flowlog",
+        "label": "lab-vpc-flow-log",
+        "icon": "vpc",
+        "diagramIcon": "aws.network.VPCFlowLogs",
+        "group": ["AWS Cloud — us-east-1", "VPC lab-vpc (10.0.0.0/16)"]
+      },
+      {
+        "id": "s3",
+        "label": "Amazon S3",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "/lab/vpc/flow-logs",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      {
+        "from": "learner",
+        "to": "igw",
+        "label": "HTTP to the public IP"
+      },
+      {
+        "from": "igw",
+        "to": "nacl",
+        "label": "route 0.0.0.0/0 → igw"
+      },
+      {
+        "from": "nacl",
+        "to": "web",
+        "label": "port 80 allowed"
+      },
+      {
+        "from": "private",
+        "to": "endpoint",
+        "label": "route to S3 prefix list"
+      },
+      {
+        "from": "endpoint",
+        "to": "s3",
+        "label": "stays on the AWS network"
+      },
+      {
+        "from": "web",
+        "to": "flowlog",
+        "label": "ENI traffic",
+        "kind": "logs"
+      },
+      {
+        "from": "flowlog",
+        "to": "logs",
+        "label": "ACCEPT / REJECT records",
+        "kind": "logs"
+      },
+      {
+        "from": "nacl",
+        "to": "learner",
+        "label": "no outbound rule: reply dropped",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to VPC, EC2, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task: most \"resource not found\" problems come from a region mismatch.",
+    "Every resource in this lab is named `lab-vpc` or starts with `lab-vpc-`, so you can find and delete them all at the end. If you share the account, check that no `lab-vpc` resources already exist.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "Almost everything in this lab is free, but the EC2 instance and its public IPv4 address are billed by the hour outside the free tier. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "create-vpc",
+      "title": "Create the VPC",
+      "goal": "Create an empty VPC with a 10.0.0.0/16 address range and DNS hostnames turned on.",
+      "why": "A VPC is your own isolated network in one region. Its CIDR block is the pool every subnet takes addresses from, so pick one that won't overlap networks you may connect later (10.0.0.0/16 gives 65,536 addresses).",
+      "steps": [
+        {
+          "text": "In the console search bar, type **VPC** and open **VPC**."
+        },
+        {
+          "text": "In the left menu choose **Your VPCs**, then **Create VPC** (the orange button at the top right)."
+        },
+        {
+          "text": "Enter these values, leave all other settings as default and choose **Create VPC**.",
+          "fields": [
+            {
+              "field": "Resources to create",
+              "value": "VPC only"
+            },
+            {
+              "field": "Name tag",
+              "value": "lab-vpc"
+            },
+            {
+              "field": "IPv4 CIDR block",
+              "value": "IPv4 CIDR manual input"
+            },
+            {
+              "field": "IPv4 CIDR",
+              "value": "10.0.0.0/16"
+            },
+            {
+              "field": "IPv6 CIDR block",
+              "value": "No IPv6 CIDR block"
+            },
+            {
+              "field": "Tenancy",
+              "value": "Default"
+            }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "**VPC and more** would build subnets, routes and gateways for you. Build them by hand here: that's what the exam asks about."
+          }
+        },
+        {
+          "text": "On the VPC's page, choose **Actions** → **Edit VPC settings**, select **Enable DNS hostnames** and choose **Save**.",
+          "callout": {
+            "kind": "note",
+            "text": "**VPC ID** — at the top of the VPC's page, e.g. `vpc-0a1b2c3d4e5f67890`."
+          }
+        }
+      ],
+      "verify": "In **Your VPCs**, `lab-vpc` shows **State** `Available`, **IPv4 CIDR** `10.0.0.0/16`, and on its **Details** tab both **DNS resolution** and **DNS hostnames** are `Enabled`. Notice AWS already created a main route table, a default network ACL and a default security group for it."
+    },
+    {
+      "id": "create-subnets",
+      "title": "Create a public and a private subnet",
+      "goal": "Split the VPC into two /24 subnets in one Availability Zone and let the public one hand out public IPs.",
+      "why": "A subnet lives in exactly one Availability Zone. Whether it is public or private isn't a setting on the subnet: it depends on its route table, which you'll set up next. AWS reserves 5 addresses in every subnet, so a /24 gives 251 usable ones.",
+      "steps": [
+        {
+          "text": "In the left menu choose **Subnets** → **Create subnet**, and for **VPC ID** select `lab-vpc`."
+        },
+        {
+          "text": "Under **Subnet 1 of 1**, enter these values.",
+          "fields": [
+            {
+              "field": "Subnet name",
+              "value": "lab-vpc-public-a"
+            },
+            {
+              "field": "Availability Zone",
+              "value": "US East (N. Virginia) / us-east-1a"
+            },
+            {
+              "field": "IPv4 subnet CIDR block",
+              "value": "10.0.1.0/24"
+            }
+          ]
+        },
+        {
+          "text": "Choose **Add new subnet** and enter the second subnet, then choose **Create subnet**.",
+          "fields": [
+            {
+              "field": "Subnet name",
+              "value": "lab-vpc-private-a"
+            },
+            {
+              "field": "Availability Zone",
+              "value": "US East (N. Virginia) / us-east-1a"
+            },
+            {
+              "field": "IPv4 subnet CIDR block",
+              "value": "10.0.2.0/24"
+            }
+          ]
+        },
+        {
+          "text": "Select `lab-vpc-public-a`, choose **Actions** → **Edit subnet settings**, select **Enable auto-assign public IPv4 address** and choose **Save**.",
+          "callout": {
+            "kind": "warning",
+            "text": "Since 2024 every public IPv4 address costs about $0.005 per hour, unless your free tier covers it. That's why only the public subnet hands them out."
+          }
+        }
+      ],
+      "verify": "**Subnets** lists both subnets in `lab-vpc`, each with **Available IPv4 addresses** `251`. The public one shows **Auto-assign public IPv4 address** `Yes` on its **Details** tab, the private one `No`."
+    },
+    {
+      "id": "internet-gateway-and-routes",
+      "title": "Attach an internet gateway and route the subnets",
+      "goal": "Give the public subnet a route to the internet and keep the private subnet local-only.",
+      "why": "An internet gateway is the VPC's door to the internet, but nothing uses it until a route table points `0.0.0.0/0` at it. A subnet is public exactly when its route table has that route. Every route table also has a `local` route that lets all subnets in the VPC reach each other.",
+      "steps": [
+        {
+          "text": "In the left menu choose **Internet gateways** → **Create internet gateway**, enter **Name tag** `lab-vpc-igw` and choose **Create internet gateway**."
+        },
+        {
+          "text": "In the green banner choose **Attach to a VPC** (or **Actions** → **Attach to VPC**), select `lab-vpc` and choose **Attach internet gateway**."
+        },
+        {
+          "text": "In the left menu choose **Route tables** → **Create route table**. Enter **Name** `lab-vpc-public-rt`, select **VPC** `lab-vpc` and choose **Create route table**."
+        },
+        {
+          "text": "On the **Routes** tab choose **Edit routes** → **Add route**, enter these values and choose **Save changes**.",
+          "fields": [
+            {
+              "field": "Destination",
+              "value": "0.0.0.0/0"
+            },
+            {
+              "field": "Target",
+              "value": "Internet Gateway → lab-vpc-igw"
+            }
+          ]
+        },
+        {
+          "text": "On the **Subnet associations** tab choose **Edit subnet associations**, select `lab-vpc-public-a` and choose **Save associations**."
+        },
+        {
+          "text": "Create a second route table the same way: **Name** `lab-vpc-private-rt`, **VPC** `lab-vpc`. Don't add any route. On its **Subnet associations** tab, associate `lab-vpc-private-a`."
+        }
+      ],
+      "verify": "The internet gateway shows **State** `Attached`. `lab-vpc-public-rt` has two routes, `10.0.0.0/16 → local` and `0.0.0.0/0 → igw-…`, both **Active**, and one explicit subnet association. `lab-vpc-private-rt` has only the `local` route."
+    },
+    {
+      "id": "security-groups",
+      "title": "Create the security groups",
+      "goal": "Allow HTTP to the web tier from your IP only, and allow the database tier only from the web tier.",
+      "why": "A security group is a stateful firewall on each network interface: it only has allow rules, and the response to an allowed request is always let back out. A rule's source can be another security group, so \"anything in web-sg\" stays correct however many servers you add.",
+      "steps": [
+        {
+          "text": "In the left menu of the VPC console choose **Security groups** → **Create security group**."
+        },
+        {
+          "text": "Enter these values. Under **Inbound rules** choose **Add rule**, set **Type** `HTTP` and **Source** `My IP`. Leave the outbound rules as default and choose **Create security group**.",
+          "fields": [
+            {
+              "field": "Security group name",
+              "value": "lab-vpc-web-sg"
+            },
+            {
+              "field": "Description",
+              "value": "HTTP from my IP to the web tier"
+            },
+            {
+              "field": "VPC",
+              "value": "lab-vpc"
+            }
+          ]
+        },
+        {
+          "text": "Create a second security group the same way, with an inbound rule of **Type** `PostgreSQL` and **Source** `Custom`, then in the search box next to it select `lab-vpc-web-sg`.",
+          "fields": [
+            {
+              "field": "Security group name",
+              "value": "lab-vpc-db-sg"
+            },
+            {
+              "field": "Description",
+              "value": "PostgreSQL from the web tier only"
+            },
+            {
+              "field": "VPC",
+              "value": "lab-vpc"
+            }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "No database is launched in this lab: `lab-vpc-db-sg` shows how you'd protect one in the private subnet. Referencing a group is the answer to most exam questions about \"allow only the app servers\"."
+          }
+        }
+      ],
+      "verify": "**Security groups** lists both groups in `lab-vpc`. `lab-vpc-web-sg` has one inbound rule `HTTP 80` from `<your IP>/32`; `lab-vpc-db-sg` has `PostgreSQL 5432` with the source `sg-…` of `lab-vpc-web-sg`. Both allow all outbound traffic."
+    },
+    {
+      "id": "flow-logs",
+      "title": "Turn on VPC Flow Logs",
+      "goal": "Record every connection in the VPC to a CloudWatch Logs log group before any traffic flows.",
+      "why": "Flow logs capture a summary of each IP connection (source, destination, port, bytes, and whether it was ACCEPTed or REJECTed) at the network interface. They are how you prove which firewall layer dropped a packet.",
+      "steps": [
+        {
+          "text": "In the console search bar, open **CloudWatch**. Choose **Logs** → **Log groups** → **Create log group**."
+        },
+        {
+          "text": "Enter these values and choose **Create**.",
+          "fields": [
+            {
+              "field": "Log group name",
+              "value": "/lab/vpc/flow-logs"
+            },
+            {
+              "field": "Retention setting",
+              "value": "1 day"
+            },
+            {
+              "field": "Log class",
+              "value": "Standard"
+            }
+          ]
+        },
+        {
+          "text": "Open the new log group.",
+          "callout": {
+            "kind": "note",
+            "text": "**Log group ARN** — on the log group's **Log group details**, e.g. `arn:aws:logs:us-east-1:123456789012:log-group:/lab/vpc/flow-logs:*`. Copy it including the trailing `:*`."
+          }
+        },
+        {
+          "text": "Open **IAM** → **Policies** → **Create policy**. Choose the **JSON** tab, replace the contents with the policy below, and replace `REPLACE_WITH_LOG_GROUP_ARN` with the **Log group ARN** you noted. Choose **Next**, enter **Policy name** `lab-vpc-flowlogs-policy` and choose **Create policy**.",
+          "code": {
+            "language": "json",
+            "title": "Permissions policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Action\": [\"logs:CreateLogStream\", \"logs:PutLogEvents\", \"logs:DescribeLogStreams\"],\n      \"Resource\": \"REPLACE_WITH_LOG_GROUP_ARN\"\n    },\n    {\n      \"Effect\": \"Allow\",\n      \"Action\": \"logs:DescribeLogGroups\",\n      \"Resource\": \"*\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Choose **Roles** → **Create role**. For **Trusted entity type** choose **Custom trust policy**, replace the editor contents with the trust policy below and choose **Next**.",
+          "code": {
+            "language": "json",
+            "title": "Trust policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": { \"Service\": \"vpc-flow-logs.amazonaws.com\" },\n      \"Action\": \"sts:AssumeRole\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Search for and select `lab-vpc-flowlogs-policy`, choose **Next**, enter **Role name** `lab-vpc-flowlogs-role` and choose **Create role**. A new role can take about 10 seconds before other services can use it.",
+          "callout": {
+            "kind": "note",
+            "text": "**Flow log role ARN** — on the role's page under **Summary**, e.g. `arn:aws:iam::123456789012:role/lab-vpc-flowlogs-role`."
+          }
+        },
+        {
+          "text": "Back in the VPC console, choose **Your VPCs**, select `lab-vpc`, open the **Flow logs** tab and choose **Create flow log**."
+        },
+        {
+          "text": "Enter these values, leave all other settings as default and choose **Create flow log**.",
+          "fields": [
+            {
+              "field": "Name",
+              "value": "lab-vpc-flow-log"
+            },
+            {
+              "field": "Filter",
+              "value": "All"
+            },
+            {
+              "field": "Maximum aggregation interval",
+              "value": "1 minute"
+            },
+            {
+              "field": "Destination",
+              "value": "Send to CloudWatch Logs"
+            },
+            {
+              "field": "Destination log group",
+              "value": "/lab/vpc/flow-logs"
+            },
+            {
+              "field": "Service access / IAM role",
+              "value": "lab-vpc-flowlogs-role"
+            },
+            {
+              "field": "Log record format",
+              "value": "AWS default format"
+            }
+          ]
+        }
+      ],
+      "verify": "The VPC's **Flow logs** tab lists `lab-vpc-flow-log` with **Status** `Active` and the log group as destination. The log group stays empty until a network interface sends traffic: that's the next task."
+    },
+    {
+      "id": "launch-web-server",
+      "title": "Launch a web server in the public subnet",
+      "goal": "Run a tiny Apache web server in the public subnet and open it from your browser.",
+      "why": "Traffic is what proves the network works. The instance installs Apache at boot from the internet, so its first boot also tests the public route. User data is a script EC2 runs once, as root, on first start.",
+      "steps": [
+        {
+          "text": "In the console search bar, open **EC2**. Choose **Instances** → **Launch instances**."
+        },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            {
+              "field": "Name",
+              "value": "lab-vpc-web"
+            },
+            {
+              "field": "Application and OS Images",
+              "value": "Quick Start → Amazon Linux → Amazon Linux 2023 AMI (Free tier eligible)"
+            },
+            {
+              "field": "Instance type",
+              "value": "t3.micro (Free tier eligible)"
+            },
+            {
+              "field": "Key pair (login)",
+              "value": "Proceed without a key pair"
+            }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "You won't log in to this server, so it needs no key pair and no SSH rule: fewer open doors."
+          }
+        },
+        {
+          "text": "Under **Network settings** choose **Edit** and enter these values.",
+          "fields": [
+            {
+              "field": "VPC",
+              "value": "lab-vpc"
+            },
+            {
+              "field": "Subnet",
+              "value": "lab-vpc-public-a"
+            },
+            {
+              "field": "Auto-assign public IP",
+              "value": "Enable"
+            },
+            {
+              "field": "Firewall (security groups)",
+              "value": "Select existing security group → lab-vpc-web-sg"
+            }
+          ]
+        },
+        {
+          "text": "Expand **Advanced details**, scroll to **User data** and paste this script. Leave all other settings as default and choose **Launch instance**.",
+          "code": {
+            "language": "bash",
+            "title": "User data",
+            "content": "#!/bin/bash\ndnf install -y httpd\nTOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H \"X-aws-ec2-metadata-token-ttl-seconds: 300\")\nMD=http://169.254.169.254/latest/meta-data\nIP=$(curl -s -H \"X-aws-ec2-metadata-token: $TOKEN\" $MD/local-ipv4)\nAZ=$(curl -s -H \"X-aws-ec2-metadata-token: $TOKEN\" $MD/placement/availability-zone)\necho \"<h1>Hello from lab-vpc</h1><p>Private IP $IP in $AZ</p>\" > /var/www/html/index.html\nsystemctl enable --now httpd"
+          }
+        },
+        {
+          "text": "Choose **View all instances** and select `lab-vpc-web`. Wait until **Instance state** is `Running` and **Status check** shows `3/3 checks passed` (2–3 minutes).",
+          "callout": {
+            "kind": "note",
+            "text": "**Public IPv4 address** and **Private IPv4 address** — on the instance's **Details** tab, e.g. `54.210.10.20` and `10.0.1.37`."
+          }
+        },
+        {
+          "text": "In a new browser tab, open `http://` followed by the **Public IPv4 address**.",
+          "callout": {
+            "kind": "warning",
+            "text": "Type `http://` yourself. The console's **open address** link and some browsers use `https://`, which this server doesn't serve, so the page just spins."
+          }
+        }
+      ],
+      "verify": "The page shows **Hello from lab-vpc** with a private IP from `10.0.1.0/24` and `us-east-1a`. The server only knows its private address: the internet gateway translates the public IP to it."
+    },
+    {
+      "id": "s3-gateway-endpoint",
+      "title": "Reach S3 privately from the private subnet",
+      "goal": "Add a gateway VPC endpoint for S3 to the private route table.",
+      "why": "The private subnet has no route to the internet, so it can't reach S3's public endpoint. A gateway endpoint (S3 and DynamoDB only, and free) adds a route for S3's address range, a prefix list, that keeps traffic on the AWS network. Interface endpoints (PrivateLink) cover other services but cost per hour.",
+      "steps": [
+        {
+          "text": "In the VPC console choose **Endpoints** → **Create endpoint**."
+        },
+        {
+          "text": "Enter **Name tag** `lab-vpc-s3-endpoint` and select **Service category** **AWS services**. Under **Services**, type `s3` in the search box and select `com.amazonaws.us-east-1.s3` whose **Type** is `Gateway`.",
+          "callout": {
+            "kind": "warning",
+            "text": "The same service name also appears with **Type** `Interface`, which is billed by the hour. Make sure you pick `Gateway`."
+          }
+        },
+        {
+          "text": "Enter these values, leave all other settings as default and choose **Create endpoint**.",
+          "fields": [
+            {
+              "field": "VPC",
+              "value": "lab-vpc"
+            },
+            {
+              "field": "Route tables",
+              "value": "lab-vpc-private-rt"
+            },
+            {
+              "field": "Policy",
+              "value": "Full access"
+            }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "The endpoint **Policy** can restrict which buckets are reachable through it, e.g. only your company's, so data can't leave to someone else's bucket."
+          }
+        }
+      ],
+      "verify": "The endpoint's **Status** is `Available`. In **Route tables**, `lab-vpc-private-rt` now has a route whose **Destination** is a prefix list `pl-…` (com.amazonaws.us-east-1.s3) and **Target** `vpce-…`. The public route table didn't change."
+    },
+    {
+      "id": "break-it-nacl",
+      "title": "Break it on purpose with a network ACL",
+      "goal": "Put a custom network ACL on the public subnet that allows HTTP in, watch the site fail, then fix it.",
+      "why": "A network ACL filters traffic at the subnet boundary and is stateless: return traffic is checked again, against the outbound rules. A browser connects from a random high (ephemeral) port, so the server's reply goes out to port 1024–65535, which a new ACL denies.",
+      "steps": [
+        {
+          "text": "In the VPC console choose **Network ACLs** → **Create network ACL**. Enter **Name** `lab-vpc-public-nacl`, select **VPC** `lab-vpc` and choose **Create network ACL**."
+        },
+        {
+          "text": "Select it, open the **Inbound rules** tab, choose **Edit inbound rules** → **Add new rule**, enter these values and choose **Save changes**.",
+          "fields": [
+            {
+              "field": "Rule number",
+              "value": "100"
+            },
+            {
+              "field": "Type",
+              "value": "HTTP (80)"
+            },
+            {
+              "field": "Source",
+              "value": "0.0.0.0/0"
+            },
+            {
+              "field": "Allow/Deny",
+              "value": "Allow"
+            }
+          ]
+        },
+        {
+          "text": "Open the **Subnet associations** tab, choose **Edit subnet associations**, select `lab-vpc-public-a` and choose **Save changes**. The subnet leaves the default ACL, which allowed everything."
+        },
+        {
+          "text": "Open `http://` + **Public IPv4 address** in a new private/incognito window. It spins and times out, even though the inbound rule allows port 80.",
+          "callout": {
+            "kind": "tip",
+            "text": "Use a new private window: a tab that already loaded the page may reuse its open connection or its cache."
+          }
+        },
+        {
+          "text": "Back on the ACL, open the **Outbound rules** tab, choose **Edit outbound rules** → **Add new rule**, enter these values and choose **Save changes**.",
+          "fields": [
+            {
+              "field": "Rule number",
+              "value": "100"
+            },
+            {
+              "field": "Type",
+              "value": "Custom TCP"
+            },
+            {
+              "field": "Port range",
+              "value": "1024-65535"
+            },
+            {
+              "field": "Destination",
+              "value": "0.0.0.0/0"
+            },
+            {
+              "field": "Allow/Deny",
+              "value": "Allow"
+            }
+          ]
+        },
+        {
+          "text": "Reload the private window. The page loads again."
+        }
+      ],
+      "verify": "With only the inbound rule, the page timed out; with the outbound ephemeral-port rule added, it loads. Rules are evaluated from the lowest number up, and the final `*` rule denies anything no rule matched."
+    },
+    {
+      "id": "read-flow-logs",
+      "title": "Find the rejected traffic in the flow logs",
+      "goal": "Read the flow log records and see the ACCEPTs and the REJECTs from the previous task.",
+      "why": "Flow logs answer \"was it the network, and where?\". A REJECT on an interface means a security group or network ACL dropped the packet; an ACCEPT with no response points at the application instead.",
+      "steps": [
+        {
+          "text": "Open **CloudWatch** → **Log groups** → `/lab/vpc/flow-logs`. Open the log stream named `eni-…-all` (one per network interface).",
+          "callout": {
+            "kind": "tip",
+            "text": "Records arrive in batches, usually within 1–10 minutes. If the stream is missing, wait a few minutes and refresh."
+          }
+        },
+        {
+          "text": "Read a record. In the default format the fields are: version, account, interface, source address, destination address, source port, destination port, protocol (`6` = TCP), packets, bytes, start, end, **action** and log status. Find one with your public IP as source, the instance's **Private IPv4 address** as destination and destination port `80`."
+        },
+        {
+          "text": "Choose **Logs Insights**, select the log group `/lab/vpc/flow-logs`, set the time range to **1h**, paste this query and choose **Run query**.",
+          "code": {
+            "language": "text",
+            "title": "Logs Insights query",
+            "content": "fields @timestamp, srcAddr, srcPort, dstAddr, dstPort, action\n| filter dstPort = 80 or srcPort = 80\n| sort @timestamp desc\n| limit 50"
+          }
+        },
+        {
+          "text": "Look at the records from while the site was broken. The inbound packets to port 80 are `ACCEPT`, but the server's replies (source port `80`, destination your ephemeral port) are `REJECT`: the ACL let the request in and dropped the answer."
+        }
+      ],
+      "verify": "The query returns `ACCEPT` records for your page loads and `REJECT` records from port 80 to a high port during the broken period. You've seen the stateless ACL in the data, not just in theory."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Your VPC, subnets or security groups don't appear in a dropdown",
+      "cause": "You're in another region",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right and reload the page."
+    },
+    {
+      "symptom": "The page spins forever, even before the NACL task",
+      "cause": "The browser used `https://`, or your IP changed (VPN, mobile hotspot) since you created `lab-vpc-web-sg`",
+      "fix": "Type `http://` yourself. In `lab-vpc-web-sg` choose **Edit inbound rules** and set the HTTP rule's **Source** to **My IP** again."
+    },
+    {
+      "symptom": "The instance has no **Public IPv4 address**",
+      "cause": "**Auto-assign public IP** was disabled when it launched",
+      "fix": "A public IP can't be added later: terminate it and launch again with **Auto-assign public IP** set to **Enable**."
+    },
+    {
+      "symptom": "The page times out and the security group is right",
+      "cause": "The public subnet isn't associated with `public-rt`, or the route `0.0.0.0/0 → igw` is missing",
+      "fix": "Check the subnet's **Route table** tab: it must show the igw route. Fix the association or the route."
+    },
+    {
+      "symptom": "The page loads Apache's test page or nothing, but the port is open",
+      "cause": "User data couldn't reach the internet at boot, so Apache was never installed or configured",
+      "fix": "Choose **Actions** → **Monitor and troubleshoot** → **Get system log** to see the error. Fix the route, then terminate and launch the instance again (user data runs only on first boot)."
+    },
+    {
+      "symptom": "Flow log **Status** shows an access error, or no log stream appears after 10 minutes",
+      "cause": "The role's trust policy or the log group ARN in the policy is wrong (it must end with `:*`)",
+      "fix": "Open the role in IAM and check both policies against the lab, then delete and create the flow log again."
+    },
+    {
+      "symptom": "\"This policy contains a JSON syntax error\" in the IAM policy editor",
+      "cause": "Part of the JSON wasn't copied, or a quote was changed while replacing the placeholder",
+      "fix": "Paste the whole block again, then replace only `REPLACE_WITH_LOG_GROUP_ARN`, keeping the quotes around it."
+    },
+    {
+      "symptom": "\"The CIDR … conflicts with another subnet\" or \"… is not within the range of the VPC\"",
+      "cause": "A typo in the subnet CIDR",
+      "fix": "Use exactly `10.0.1.0/24` and `10.0.2.0/24`; both must sit inside `10.0.0.0/16` and not overlap."
+    },
+    {
+      "symptom": "Deleting the VPC fails with \"has dependencies\"",
+      "cause": "The instance is still terminating, or the endpoint or flow log still exists",
+      "fix": "Wait until the instance shows `Terminated`, delete the endpoint and flow log, then retry."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**EC2** → **Instances**: select `lab-vpc-web`, choose **Instance state** → **Terminate (delete) instance** → **Terminate (delete)**. Wait until its state is `Terminated`."
+    },
+    {
+      "text": "**VPC** → **Your VPCs**: select `lab-vpc`, open the **Flow logs** tab, select `lab-vpc-flow-log`, choose **Actions** → **Delete flow logs**, type `delete` and confirm."
+    },
+    {
+      "text": "**VPC** → **Endpoints**: select `lab-vpc-s3-endpoint`, choose **Actions** → **Delete VPC endpoints**, type `delete` and choose **Delete**."
+    },
+    {
+      "text": "**VPC** → **Your VPCs**: select `lab-vpc`, choose **Actions** → **Delete VPC**. The dialog lists the subnets, route tables, internet gateway, security groups and network ACL it removes with it. Type `delete` and choose **Delete**."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: select `/lab/vpc/flow-logs`, choose **Actions** → **Delete log group(s)** → **Delete**."
+    },
+    {
+      "text": "**IAM** → **Roles**: select `lab-vpc-flowlogs-role`, choose **Delete**, type the role name and confirm. Then **Policies**: select `lab-vpc-flowlogs-policy`, choose **Actions** → **Delete**, type the policy name and confirm."
+    },
+    {
+      "text": "Search for `lab-vpc` in EC2, VPC, CloudWatch Logs and IAM to confirm nothing is left. Also check **EC2** → **Elastic IPs** is empty, since a leftover address is billed by the hour."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon VPC (VPC, subnets, route tables, internet gateway, security groups, NACL)",
+      "usage": "1 of each",
+      "freeTier": true,
+      "cost": "$0.00 — no charge"
+    },
+    {
+      "service": "S3 gateway endpoint",
+      "usage": "1 endpoint",
+      "freeTier": true,
+      "cost": "$0.00 — gateway endpoints are free"
+    },
+    {
+      "service": "Amazon EC2",
+      "usage": "1 × t3.micro for about 1 hour",
+      "freeTier": true,
+      "cost": "About $0.01 per hour outside the free tier"
+    },
+    {
+      "service": "Public IPv4 address",
+      "usage": "1 address for about 1 hour",
+      "freeTier": true,
+      "cost": "**$0.005 per hour** outside the free tier"
+    },
+    {
+      "service": "VPC Flow Logs → CloudWatch Logs",
+      "usage": "A few hundred KB of logs, a few Logs Insights queries",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "What makes a subnet public?",
+      "answer": "Its route table has a route for `0.0.0.0/0` to an internet gateway. Instances also need a public IP to be reached from the internet."
+    },
+    {
+      "question": "Why did allowing inbound port 80 on the network ACL not make the site work?",
+      "answer": "Network ACLs are stateless. The reply leaves the subnet to the browser's ephemeral port (1024–65535), and the new ACL's outbound rules denied it until you allowed that range."
+    },
+    {
+      "question": "The web servers' security group must be the only source allowed to reach the database. How do you express that?",
+      "answer": "In the database's security group, allow the database port with the web servers' security group as the source, not their IP addresses."
+    },
+    {
+      "question": "Instances in a private subnet must read from S3 without internet access, at the lowest cost. What do you use?",
+      "answer": "A gateway VPC endpoint for S3 on the private subnet's route table. It's free; a NAT gateway or an interface endpoint is billed by the hour."
+    },
+    {
+      "question": "A flow log shows ACCEPT for requests to port 80, but users get no page. Where do you look next?",
+      "answer": "The network let the traffic in, so check the outbound path (NACL outbound rules for REJECTs of the replies) and then the application on the instance."
+    }
+  ],
+  "extensions": [
+    "Add a second public and private subnet in `us-east-1b` and put an Application Load Balancer in front of two web servers.",
+    "Launch an instance in the private subnet and connect with Session Manager through interface endpoints (`ssm`, `ssmmessages`, `ec2messages`) — **billed by the hour**, so delete them right after.",
+    "Use **Reachability Analyzer** to analyze the path from the internet gateway to the web server with and without the broken NACL (charged per analysis)."
+  ]
+}

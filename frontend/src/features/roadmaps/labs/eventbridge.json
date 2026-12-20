@@ -1,0 +1,360 @@
+{
+  "service": "eventbridge",
+  "title": "Amazon EventBridge — A custom event bus, content-based rules and a schedule",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.01 if you clean up the same day (custom events and Scheduler in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A web shop announces every placed order as an event and lets other teams decide what they care about. You'll create the shop's own event bus, a rule that logs every order, a rule that matches only big international orders and reshapes them for a review queue, and a schedule that drops a report reminder into a queue every minute. You'll test patterns in the console's sandbox before sending real events.",
+    "learn": [
+      "Know the default, custom and partner event buses",
+      "Write event patterns: exact values, numeric ranges, anything-but, prefix",
+      "Test a pattern against a sample event in the sandbox",
+      "Send custom events and route them to CloudWatch Logs and SQS",
+      "Reshape events with an input transformer",
+      "Schedule work with EventBridge Scheduler"
+    ],
+    "services": [
+      {
+        "name": "Amazon EventBridge",
+        "role": "The custom bus, two rules and a Scheduler schedule"
+      },
+      { "name": "Amazon CloudWatch Logs", "role": "Target that records every order event" },
+      { "name": "Amazon SQS", "role": "Targets for big orders and report reminders" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/eventbridge/architecture.png",
+      "alt": "You send order events to the custom bus lab-eb-shop; one rule sends every order to a CloudWatch log group, another matches big international orders and sends a reshaped message to an SQS queue; EventBridge Scheduler sends a reminder to another queue every minute; an amount sent as a string doesn't match the numeric rule."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(Send events)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "bus",
+        "label": "lab-eb-shop\n(custom event bus)",
+        "icon": "eventbridge",
+        "diagramIcon": "aws.integration.EventbridgeCustomEventBusResource",
+        "group": ["AWS Cloud — us-east-1", "Amazon EventBridge"]
+      },
+      {
+        "id": "rule-all",
+        "label": "lab-eb-all-orders",
+        "icon": "eventbridge",
+        "diagramIcon": "aws.integration.EventbridgeRule",
+        "group": ["AWS Cloud — us-east-1", "Amazon EventBridge"]
+      },
+      {
+        "id": "rule-big",
+        "label": "lab-eb-big-intl-orders\n(input transformer)",
+        "icon": "eventbridge",
+        "diagramIcon": "aws.integration.EventbridgeRule",
+        "group": ["AWS Cloud — us-east-1", "Amazon EventBridge"]
+      },
+      {
+        "id": "logs",
+        "label": "/aws/events/lab-eb-all-orders",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "review",
+        "label": "lab-eb-review",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "scheduler",
+        "label": "lab-eb-report-reminder\n(rate 1 minute)",
+        "icon": "eventbridge",
+        "diagramIcon": "aws.integration.EventbridgeScheduler",
+        "group": ["AWS Cloud — us-east-1", "Amazon EventBridge"]
+      },
+      {
+        "id": "reports",
+        "label": "lab-eb-reports",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "bus", "label": "PutEvents (OrderPlaced)" },
+      { "from": "bus", "to": "rule-all", "label": "Matches every order" },
+      { "from": "rule-all", "to": "logs", "label": "Full event" },
+      { "from": "bus", "to": "rule-big", "label": "total ≥ 100, country ≠ US" },
+      { "from": "rule-big", "to": "review", "label": "Reshaped message" },
+      { "from": "scheduler", "to": "reports", "label": "Every minute" },
+      {
+        "from": "bus",
+        "to": "rule-big",
+        "label": "total \"250\" (string): no match",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to EventBridge, EventBridge Scheduler, SQS, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-eb` or starts with `lab-eb-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "bus-and-queues",
+      "title": "Create the event bus and the target queues",
+      "goal": "Create the custom bus `lab-eb-shop` and the queues `lab-eb-review` and `lab-eb-reports`.",
+      "why": "Every account has a **default** event bus that receives events from AWS services (EC2 state changes, S3 with EventBridge notifications, CodePipeline…). A **custom** bus keeps your application's events separate, with its own permissions and archive; **partner** buses receive events from SaaS providers. Rules belong to one bus.",
+      "steps": [
+        {
+          "text": "Open **SQS** and create two Standard queues with default settings: `lab-eb-review` and `lab-eb-reports`."
+        },
+        {
+          "text": "Open **Amazon EventBridge** → **Event buses** → **Create event bus**. Enter **Name** `lab-eb-shop`, leave the other settings as default and choose **Create**."
+        }
+      ],
+      "verify": "**Event buses** lists `default` and `lab-eb-shop`; SQS lists both new queues."
+    },
+    {
+      "id": "rule-all",
+      "title": "Log every order with a simple rule",
+      "goal": "Create `lab-eb-all-orders`, which matches every `OrderPlaced` event from `lab.shop` and logs it.",
+      "why": "An **event pattern** is JSON with the same shape as the events it matches; listed values are ORed, fields are ANDed, and fields you don't mention are ignored. Every event has `source`, `detail-type` and `detail` (your payload). CloudWatch Logs is a handy target to see exactly what arrived.",
+      "steps": [
+        {
+          "text": "Choose **Rules** → **Create rule**. Enter **Name** `lab-eb-all-orders`, **Event bus** `lab-eb-shop`, **Rule type** `Rule with an event pattern`, and choose **Next**."
+        },
+        {
+          "text": "Under **Event source** choose **Other** (or **All events**). Under **Creation method** choose **Custom pattern (JSON editor)** and paste this pattern. Choose **Next**.",
+          "code": {
+            "language": "json",
+            "title": "Pattern",
+            "content": "{\n  \"source\": [\"lab.shop\"],\n  \"detail-type\": [\"OrderPlaced\"]\n}"
+          }
+        },
+        {
+          "text": "Choose **Target types** `AWS service`, **Select a target** `CloudWatch log group`, and enter the log group name `lab-eb-all-orders` (the console prefixes `/aws/events/`). Choose **Next**, **Next**, **Create rule**."
+        }
+      ],
+      "verify": "`lab-eb-all-orders` is `Enabled` on `lab-eb-shop` with one target, the log group `/aws/events/lab-eb-all-orders`."
+    },
+    {
+      "id": "rule-big",
+      "title": "Match big international orders and reshape them",
+      "goal": "Test a content-based pattern in the sandbox, then create `lab-eb-big-intl-orders` with an input transformer to `lab-eb-review`.",
+      "why": "Content filtering avoids waking a target for events it would ignore: `numeric` ranges, `anything-but`, `prefix`, `suffix`, `exists`, `wildcard` and more. An **input transformer** picks fields with JSONPath (`$.detail.total`) and places them into a template, so the target gets a small, purpose-made message instead of the whole event.",
+      "steps": [
+        {
+          "text": "Choose **Rules** → **Create rule**: **Name** `lab-eb-big-intl-orders`, **Event bus** `lab-eb-shop` → **Next**. Choose **Custom pattern (JSON editor)** and paste this pattern.",
+          "code": {
+            "language": "json",
+            "title": "Pattern",
+            "content": "{\n  \"source\": [\"lab.shop\"],\n  \"detail-type\": [\"OrderPlaced\"],\n  \"detail\": {\n    \"total\": [{ \"numeric\": [\">=\", 100] }],\n    \"country\": [{ \"anything-but\": [\"US\"] }]\n  }\n}"
+          }
+        },
+        {
+          "text": "Scroll up to **Sample event**, choose **Enter my own**, paste this event and choose **Test pattern**. Then change `total` to `80` and test again.",
+          "code": {
+            "language": "json",
+            "title": "Sample event",
+            "content": "{\n  \"version\": \"0\",\n  \"id\": \"6a7e8feb-b491-4cf7-a9f1-bf3703467718\",\n  \"detail-type\": \"OrderPlaced\",\n  \"source\": \"lab.shop\",\n  \"account\": \"111122223333\",\n  \"time\": \"2026-06-10T10:00:00Z\",\n  \"region\": \"us-east-1\",\n  \"resources\": [],\n  \"detail\": { \"orderId\": \"o-9001\", \"total\": 250, \"country\": \"DE\" }\n}"
+          }
+        },
+        {
+          "text": "Set `total` back to `250`, choose **Next**. Choose **AWS service** → **SQS queue** → `lab-eb-review`. Expand **Additional settings** → **Configure target input** → `Input transformer` → **Configure input transformer**."
+        },
+        {
+          "text": "Paste this as **Target input transformer** → **Input path**.",
+          "code": {
+            "language": "json",
+            "title": "Input path",
+            "content": "{\n  \"order\": \"$.detail.orderId\",\n  \"total\": \"$.detail.total\",\n  \"country\": \"$.detail.country\"\n}"
+          }
+        },
+        {
+          "text": "Paste this as **Template**, choose **Confirm**, then **Next**, **Next**, **Create rule**.",
+          "code": {
+            "language": "text",
+            "title": "Template",
+            "content": "{\"alert\": \"Big international order\", \"order\": <order>, \"total\": <total>, \"country\": <country>}"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "The console adds a statement to `lab-eb-review`'s access policy so EventBridge may send to it."
+          }
+        }
+      ],
+      "verify": "**Test pattern** reports `Sample event matched the event pattern` for 250 and `did not match` for 80. The rule is `Enabled` with target `lab-eb-review` and an input transformer."
+    },
+    {
+      "id": "send-events",
+      "title": "Send order events",
+      "goal": "Send three orders to the bus and see which targets get them.",
+      "why": "Applications send events with `PutEvents` (up to 10 per call, 256 KB each). EventBridge evaluates every rule on the bus; each matching rule sends the event to up to five targets, retrying for up to 24 hours and optionally sending failures to a DLQ.",
+      "steps": [
+        {
+          "text": "Open **Event buses** → `lab-eb-shop` → **Send events**. Set **Event source** `lab.shop`, **Detail type** `OrderPlaced`, paste this **Event detail** and choose **Send**.",
+          "code": {
+            "language": "json",
+            "title": "Order 1",
+            "content": "{\n  \"orderId\": \"o-9001\",\n  \"total\": 250,\n  \"country\": \"DE\"\n}"
+          }
+        },
+        {
+          "text": "Send two more with the same source and detail type: `{\"orderId\": \"o-9002\", \"total\": 40, \"country\": \"FR\"}` and `{\"orderId\": \"o-9003\", \"total\": 500, \"country\": \"US\"}`."
+        },
+        {
+          "text": "Open **CloudWatch** → **Log groups** → `/aws/events/lab-eb-all-orders` and its log stream. Then open **SQS** → `lab-eb-review` → **Send and receive messages** → **Poll for messages**."
+        }
+      ],
+      "verify": "The log group has three full events (o-9001, o-9002, o-9003) with `source`, `detail-type` and `detail`. `lab-eb-review` has exactly one message: `{\"alert\": \"Big international order\", \"order\": \"o-9001\", \"total\": 250, \"country\": \"DE\"}`. Delete it."
+    },
+    {
+      "id": "schedule",
+      "title": "Schedule a reminder every minute",
+      "goal": "Create the Scheduler schedule `lab-eb-report-reminder` that sends a message to `lab-eb-reports` every minute.",
+      "why": "**EventBridge Scheduler** runs one-time (`at()`) and recurring (`rate()`, `cron()`) schedules with time zones and flexible windows, and calls almost any AWS API through **universal targets**, using an execution role. It replaces scheduled rules on event buses for new work and scales to millions of schedules.",
+      "steps": [
+        {
+          "text": "Open **Amazon EventBridge** → **Scheduler** → **Schedules** → **Create schedule**."
+        },
+        {
+          "text": "Enter these values and choose **Next**.",
+          "fields": [
+            { "field": "Schedule name", "value": "lab-eb-report-reminder" },
+            { "field": "Occurrence", "value": "Recurring schedule" },
+            { "field": "Schedule type", "value": "Rate-based schedule" },
+            { "field": "Rate expression", "value": "1 minutes" },
+            { "field": "Flexible time window", "value": "Off" }
+          ]
+        },
+        {
+          "text": "Choose **Templated targets** → **Amazon SQS** (**SendMessage**), **SQS queue** `lab-eb-reports`, and this **Message**. Choose **Next**.",
+          "code": {
+            "language": "json",
+            "title": "Message",
+            "content": "{\n  \"task\": \"Send the daily sales report\",\n  \"team\": \"finance\"\n}"
+          }
+        },
+        {
+          "text": "Under **Permissions**, keep **Create new role for this schedule**. Choose **Next** → **Create schedule**. After 3 minutes, poll `lab-eb-reports`."
+        }
+      ],
+      "verify": "The schedule is `Enabled` with a role named like `Amazon_EventBridge_Scheduler_SQS_…`; polling `lab-eb-reports` returns one message per minute with your JSON."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: near-miss events",
+      "goal": "Send events that look right but don't match, and find out why.",
+      "why": "Pattern matching is exact: types, case and field names matter. A numeric condition never matches a string; `detail-type` is case-sensitive; an event on the wrong bus is never seen by the rule. Events that match no rule are dropped silently, which is why the sandbox and a catch-all logging rule are worth having.",
+      "steps": [
+        {
+          "text": "On `lab-eb-shop` → **Send events**, send `{\"orderId\": \"o-9004\", \"total\": \"250\", \"country\": \"DE\"}` with source `lab.shop` and detail type `OrderPlaced`."
+        },
+        {
+          "text": "Send `{\"orderId\": \"o-9005\", \"total\": 300, \"country\": \"IT\"}` with detail type `orderplaced` (lower case)."
+        },
+        {
+          "text": "Choose **Event buses** → `default` → **Send events** and send `{\"orderId\": \"o-9006\", \"total\": 300, \"country\": \"IT\"}` with source `lab.shop`, detail type `OrderPlaced`."
+        },
+        { "text": "Check the log group and poll `lab-eb-review`." }
+      ],
+      "verify": "`o-9004` appears in the log group but not in `lab-eb-review` (string `\"250\"` fails the numeric match). `o-9005` and `o-9006` appear nowhere: wrong `detail-type` case, and the default bus has no rules for `lab.shop`. Nothing new reaches `lab-eb-review`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Buses, rules or schedules aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Events are sent but nothing reaches any target.",
+      "cause": "The events went to a different bus than the rule's, or `source`/`detail-type` differ from the pattern.",
+      "fix": "Send to `lab-eb-shop`, with source `lab.shop` and detail type `OrderPlaced` exactly."
+    },
+    {
+      "symptom": "The rule matches (its **Monitoring** shows **MatchedEvents**) but `lab-eb-review` stays empty; **FailedInvocations** rises.",
+      "cause": "The queue's access policy doesn't allow EventBridge, or the input transformer output isn't valid.",
+      "fix": "Edit the rule's target and save it again so the console re-adds the queue permission; check the template against the input path names."
+    },
+    {
+      "symptom": "The log group target gets nothing.",
+      "cause": "The resource policy that lets EventBridge write to CloudWatch Logs is missing.",
+      "fix": "Delete the target and add it again from the rule's **Targets** tab so the console recreates the policy."
+    },
+    {
+      "symptom": "No reminder messages arrive.",
+      "cause": "The schedule's role can't send to the queue, or the schedule is disabled.",
+      "fix": "Check the schedule is `Enabled` and its role allows `sqs:SendMessage` on `lab-eb-reports`; recreate it with a new role if needed."
+    },
+    {
+      "symptom": "Saving the pattern fails with `Event pattern is not valid`.",
+      "cause": "A JSON error, or a value not in a list (every value must be inside `[ ]`).",
+      "fix": "Paste the pattern again exactly."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**EventBridge** → **Scheduler** → **Schedules**: select `lab-eb-report-reminder` → **Delete** and confirm."
+    },
+    {
+      "text": "**Rules** (bus `lab-eb-shop`): delete `lab-eb-all-orders` and `lab-eb-big-intl-orders`. Then **Event buses**: delete `lab-eb-shop`."
+    },
+    { "text": "**SQS**: delete `lab-eb-review` and `lab-eb-reports`." },
+    { "text": "**CloudWatch** → **Log groups**: delete `/aws/events/lab-eb-all-orders`." },
+    {
+      "text": "**IAM** → **Roles**: delete the Scheduler role created for `lab-eb-report-reminder` (name starts with `Amazon_EventBridge_Scheduler_SQS_`) and its policy."
+    },
+    {
+      "text": "Search for `lab-eb` in EventBridge (buses, rules, schedules), SQS, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "EventBridge custom events",
+      "usage": "About 10 events",
+      "freeTier": false,
+      "cost": "Under $0.01 ($1.00 per million)"
+    },
+    {
+      "service": "EventBridge Scheduler",
+      "usage": "About 60 invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (14 million a month)"
+    },
+    {
+      "service": "Amazon SQS and CloudWatch Logs",
+      "usage": "A few hundred requests, a few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "You want to react when any EC2 instance stops. Which bus receives that event, and what do you create?",
+      "answer": "The default event bus; create a rule with a pattern on `source` `aws.ec2` and `detail-type` `EC2 Instance State-change Notification` with `state` `stopped`."
+    },
+    {
+      "question": "A target needs only three fields of a large event. What feature avoids writing a Lambda to reshape it?",
+      "answer": "An input transformer on the rule's target (input path + template)."
+    },
+    {
+      "question": "Run a job at 02:00 Europe/Berlin time every weekday. What do you use?",
+      "answer": "An EventBridge Scheduler schedule with a cron expression and the Europe/Berlin time zone."
+    },
+    {
+      "question": "EventBridge or SNS for routing many event types to many consumers by content, including SaaS events?",
+      "answer": "EventBridge: rich content-based patterns, schema registry, archive and replay, and SaaS partner buses. SNS suits high-throughput fan-out and push to people (email, SMS)."
+    },
+    {
+      "question": "How can you re-process last week's events after fixing a bug in a consumer?",
+      "answer": "Turn on an archive on the bus beforehand and start a replay for that time range."
+    }
+  ],
+  "extensions": [
+    "Create an **archive** on `lab-eb-shop`, send a few orders, and **replay** them to the bus.",
+    "Add a rule on the **default** bus for `aws.s3` `Object Created` events after turning on EventBridge notifications for a bucket.",
+    "Connect `lab-eb-review` to a Lambda function with an **EventBridge Pipe** that filters and enriches messages."
+  ]
+}

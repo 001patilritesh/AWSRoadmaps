@@ -1,0 +1,387 @@
+{
+  "service": "elb",
+  "title": "Elastic Load Balancing — An Application Load Balancer with health checks and path routing",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.10 if you clean up the same day (the load balancer is billed by the hour)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A ticket-booking startup serves its website from two small servers in different Availability Zones and its booking API from a Lambda function. You'll put one Application Load Balancer in front of both: it spreads web traffic across healthy servers, sends `/api/*` to the function, and stops sending traffic to a server that fails its health check. The servers accept traffic only from the load balancer.",
+    "learn": [
+      "Know when to pick an Application, Network or Gateway Load Balancer",
+      "Create target groups for EC2 instances and for a Lambda function",
+      "Tune health checks: path, interval, thresholds, and read target health reasons",
+      "Route by path with listener rules",
+      "Lock instances down so only the load balancer's security group can reach them",
+      "See what clients get when a target group has no healthy targets"
+    ],
+    "services": [
+      {
+        "name": "Elastic Load Balancing (ALB)",
+        "role": "Listener, rules, target groups and health checks"
+      },
+      { "name": "Amazon EC2", "role": "Two web servers in two Availability Zones" },
+      {
+        "name": "AWS Lambda",
+        "role": "The `/api/*` target, invoked directly by the load balancer"
+      },
+      { "name": "Amazon VPC", "role": "The default VPC's subnets and two security groups" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/elb/architecture.png",
+      "alt": "Your browser calls the Application Load Balancer; the default rule forwards to the web target group with servers in two Availability Zones, the /api/* rule forwards to a Lambda target group; a stopped server fails health checks and gets no traffic."
+    },
+    "nodes": [
+      { "id": "learner", "label": "Your browser", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "alb",
+        "label": "lab-elb-alb\n(HTTP :80, lab-elb-alb-sg)",
+        "icon": "elb",
+        "diagramIcon": "aws.network.ElbApplicationLoadBalancer",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "web-a",
+        "label": "lab-elb-web-a",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2Instance",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "lab-elb-web-tg (us-east-1a, 1b)"]
+      },
+      {
+        "id": "web-b",
+        "label": "lab-elb-web-b",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2Instance",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "lab-elb-web-tg (us-east-1a, 1b)"]
+      },
+      {
+        "id": "api",
+        "label": "lab-elb-api\n(lab-elb-api-tg)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "alb", "label": "HTTP GET" },
+      { "from": "alb", "to": "web-a", "label": "Default rule (round robin)" },
+      { "from": "alb", "to": "web-b", "label": "Default rule (round robin)" },
+      { "from": "alb", "to": "api", "label": "Path /api/*" },
+      { "from": "web-b", "to": "alb", "label": "Fails /health → no traffic", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to EC2, Elastic Load Balancing, Lambda and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "The account's **default VPC** in us-east-1, with its default subnets.",
+    "Every resource in this lab is named `lab-elb` or starts with `lab-elb-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "The load balancer, instances and public IPv4 addresses are billed by the hour. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "security-groups",
+      "title": "Create the two security groups",
+      "goal": "Create `lab-elb-alb-sg` open to the internet on port 80, and `lab-elb-web-sg` open only to the load balancer.",
+      "why": "A security group can name another security group as a source. The servers then accept traffic from anything that carries `lab-elb-alb-sg` — the load balancer's nodes — whatever their IP addresses, and nothing else.",
+      "steps": [
+        { "text": "Open **EC2** → **Security Groups** → **Create security group**." },
+        {
+          "text": "Enter these values and choose **Create security group**.",
+          "fields": [
+            { "field": "Security group name", "value": "lab-elb-alb-sg" },
+            { "field": "Description", "value": "HTTP from the internet to the lab load balancer" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Inbound rule — Type", "value": "HTTP" },
+            { "field": "Inbound rule — Source", "value": "Anywhere-IPv4 (0.0.0.0/0)" }
+          ]
+        },
+        {
+          "text": "Choose **Security Groups** → **Create security group** again and enter these values. For the source, start typing `lab-elb-alb-sg` and pick it from the list. Choose **Create security group**.",
+          "fields": [
+            { "field": "Security group name", "value": "lab-elb-web-sg" },
+            { "field": "Description", "value": "HTTP from the lab load balancer only" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Inbound rule — Type", "value": "HTTP" },
+            { "field": "Inbound rule — Source", "value": "Custom → lab-elb-alb-sg" }
+          ]
+        }
+      ],
+      "verify": "`lab-elb-web-sg` has one inbound rule: HTTP TCP 80 with a source `sg-…` / `lab-elb-alb-sg`, not an IP range."
+    },
+    {
+      "id": "web-servers",
+      "title": "Launch two web servers in two AZs",
+      "goal": "Launch `lab-elb-web-a` in `us-east-1a` and `lab-elb-web-b` in `us-east-1b`, each serving `/` and `/health`.",
+      "why": "Spreading targets across Availability Zones keeps the site up if one zone fails. A separate `/health` page lets the load balancer check the server cheaply without loading the real page.",
+      "steps": [
+        { "text": "Open **EC2** → **Instances** → **Launch instances**." },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            { "field": "Name", "value": "lab-elb-web-a" },
+            { "field": "Application and OS Images", "value": "Amazon Linux 2023 AMI (64-bit x86)" },
+            { "field": "Instance type", "value": "t3.micro (Free tier eligible)" },
+            { "field": "Key pair (login)", "value": "Proceed without a key pair" },
+            {
+              "field": "Network settings → Edit → Subnet",
+              "value": "The default subnet in us-east-1a"
+            },
+            { "field": "Auto-assign public IP", "value": "Enable" },
+            {
+              "field": "Firewall (security groups)",
+              "value": "Select existing security group → lab-elb-web-sg"
+            }
+          ]
+        },
+        {
+          "text": "Expand **Advanced details**, set **Metadata version** `V2 only (token required)`, paste this script in **User data** and choose **Launch instance**.",
+          "code": {
+            "language": "bash",
+            "title": "User data",
+            "content": "#!/bin/bash\ndnf install -y httpd\nTOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H \"X-aws-ec2-metadata-token-ttl-seconds: 300\")\nmeta() { curl -s -H \"X-aws-ec2-metadata-token: $TOKEN\" \"http://169.254.169.254/latest/meta-data/$1\"; }\necho \"<h1>lab-elb tickets</h1><p>Served by $(meta instance-id) in $(meta placement/availability-zone)</p>\" > /var/www/html/index.html\necho ok > /var/www/html/health\nsystemctl enable --now httpd"
+          }
+        },
+        {
+          "text": "Repeat the launch with **Name** `lab-elb-web-b`, **Subnet** the default subnet in `us-east-1b`, and the same other values and user data.",
+          "callout": {
+            "kind": "tip",
+            "text": "On the instance list, select `lab-elb-web-a` → **Actions** → **Image and templates** → **Launch more like this** copies the settings; change the name and subnet."
+          }
+        }
+      ],
+      "verify": "**Instances** shows `lab-elb-web-a` in `us-east-1a` and `lab-elb-web-b` in `us-east-1b`, both `Running` with `3/3 checks passed`. Opening `http://` + a server's public IP times out: the security group only accepts the load balancer."
+    },
+    {
+      "id": "target-groups",
+      "title": "Create an instance and a Lambda target group",
+      "goal": "Create `lab-elb-web-tg` with both servers and a `/health` check, and `lab-elb-api-tg` with a Lambda function.",
+      "why": "A target group is a pool the load balancer forwards to, with its own health check. Targets can be instances, IP addresses, a Lambda function (ALB only) or another ALB (NLB only). A target is healthy after **healthy threshold** successful checks in a row and unhealthy after **unhealthy threshold** failures.",
+      "steps": [
+        { "text": "Open **EC2** → **Target Groups** → **Create target group**." },
+        {
+          "text": "Enter these values, choose **Next**, select both `lab-elb-web-` instances, choose **Include as pending below**, then **Create target group**.",
+          "fields": [
+            { "field": "Target type", "value": "Instances" },
+            { "field": "Target group name", "value": "lab-elb-web-tg" },
+            { "field": "Protocol : Port", "value": "HTTP : 80" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Health check path", "value": "/health" },
+            { "field": "Advanced health check settings — Healthy threshold", "value": "2" },
+            { "field": "Unhealthy threshold", "value": "2" },
+            { "field": "Timeout", "value": "5 seconds" },
+            { "field": "Interval", "value": "10 seconds" },
+            { "field": "Success codes", "value": "200" }
+          ]
+        },
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch**: **Function name** `lab-elb-api`, **Runtime** Python 3.14 (or the newest Python 3 listed), **Architecture** `arm64`, default execution role. Choose **Create function**, replace `lambda_function.py` with this code and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\n\n\ndef lambda_handler(event, context):\n    body = {\n        \"service\": \"lab-elb-api\",\n        \"path\": event.get(\"path\"),\n        \"method\": event.get(\"httpMethod\"),\n        \"seats_left\": 42,\n    }\n    return {\n        \"statusCode\": 200,\n        \"statusDescription\": \"200 OK\",\n        \"isBase64Encoded\": False,\n        \"headers\": {\"Content-Type\": \"application/json\"},\n        \"body\": json.dumps(body),\n    }\n"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "A Lambda target must return `statusCode`, `headers` and `body` in this shape; the load balancer turns it into the HTTP response."
+          }
+        },
+        {
+          "text": "Back in **EC2** → **Target Groups** → **Create target group**, choose **Target type** `Lambda function`, **Target group name** `lab-elb-api-tg`, choose **Next**, select **Lambda function** `lab-elb-api` and choose **Create target group**."
+        }
+      ],
+      "verify": "`lab-elb-web-tg` → **Targets** lists both instances (status `Unused` until a load balancer uses the group). `lab-elb-api-tg` lists `lab-elb-api`, and the function's **Configuration** → **Permissions** → **Resource-based policy** allows `elasticloadbalancing.amazonaws.com` to invoke it."
+    },
+    {
+      "id": "load-balancer",
+      "title": "Create the Application Load Balancer",
+      "goal": "Create `lab-elb-alb`, internet-facing in two AZs, with an HTTP listener forwarding to `lab-elb-web-tg`.",
+      "why": "An **ALB** works at layer 7: it reads HTTP paths, hosts and headers, terminates TLS and can call Lambda. An **NLB** works at layer 4 (TCP/UDP/TLS) with very low latency and static IPs per AZ. A **GWLB** sends traffic through third-party appliances. The load balancer needs at least two AZs.",
+      "steps": [
+        {
+          "text": "Open **EC2** → **Load Balancers** → **Create load balancer**, and under **Application Load Balancer** choose **Create**."
+        },
+        {
+          "text": "Enter these values and choose **Create load balancer**.",
+          "fields": [
+            { "field": "Load balancer name", "value": "lab-elb-alb" },
+            { "field": "Scheme", "value": "Internet-facing" },
+            { "field": "Load balancer IP address type", "value": "IPv4" },
+            { "field": "VPC", "value": "The default VPC" },
+            {
+              "field": "Availability Zones and subnets",
+              "value": "us-east-1a and us-east-1b (their default subnets)"
+            },
+            { "field": "Security groups", "value": "lab-elb-alb-sg (remove default)" },
+            { "field": "Listener", "value": "HTTP : 80" },
+            { "field": "Default action", "value": "Forward to target groups → lab-elb-web-tg" }
+          ]
+        },
+        {
+          "text": "Open `lab-elb-alb` and wait for **Status** `Active` (2–4 minutes).",
+          "callout": {
+            "kind": "note",
+            "text": "**ALB DNS name** — on the **Details** tab, e.g. `lab-elb-alb-123456789.us-east-1.elb.amazonaws.com`."
+          }
+        },
+        {
+          "text": "Open **Target Groups** → `lab-elb-web-tg` → **Targets** and wait until both show **Health status** `Healthy`."
+        },
+        {
+          "text": "In a browser, open `http://` followed by the **ALB DNS name**. Reload a few times."
+        }
+      ],
+      "verify": "The page shows `lab-elb tickets` and, as you reload, alternates between the two instance IDs in `us-east-1a` and `us-east-1b`."
+    },
+    {
+      "id": "path-rule",
+      "title": "Route /api/* to the Lambda function",
+      "goal": "Add a listener rule that sends `/api/*` to `lab-elb-api-tg`.",
+      "why": "Listener rules are evaluated by priority (lowest number first); the first match wins and the default action catches the rest. Conditions can match path, host header, HTTP headers, method, query string or source IP, so one load balancer can front several services.",
+      "steps": [
+        {
+          "text": "Open `lab-elb-alb` → **Listeners and rules**, select the `HTTP:80` listener and choose **Manage rules** → **Add rule**."
+        },
+        {
+          "text": "Enter **Name** `lab-elb-api-rule`, choose **Next**. Choose **Add condition** → **Path**, enter `/api/*` and choose **Confirm** → **Next**."
+        },
+        {
+          "text": "Choose **Forward to target groups** → `lab-elb-api-tg`, choose **Next**, enter **Priority** `10`, choose **Next** and **Create**."
+        },
+        { "text": "Open `http://` + **ALB DNS name** + `/api/seats` in the browser." }
+      ],
+      "verify": "`/api/seats` returns `{\"service\": \"lab-elb-api\", \"path\": \"/api/seats\", \"method\": \"GET\", \"seats_left\": 42}`; `/` still shows the web servers."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: lose a server, then all of them",
+      "goal": "Stop one server, watch it drop out, then empty the web target group and see the error clients get.",
+      "why": "The load balancer only routes to targets that pass health checks. Deregistering waits for in-flight requests (**deregistration delay**, 300 seconds by default). With no registered targets the ALB answers `503`; a target that times out gives `504`; an error from the target's connection gives `502`.",
+      "steps": [
+        {
+          "text": "Open **EC2** → **Instances**, select `lab-elb-web-b` → **Instance state** → **Stop instance** → **Stop**."
+        },
+        {
+          "text": "Open `lab-elb-web-tg` → **Targets**. Within a minute `lab-elb-web-b` shows `Unhealthy` or `Unused` with a reason such as `Target is in the stopped state`. Reload the site: only `lab-elb-web-a` answers."
+        },
+        {
+          "text": "In **Targets**, select `lab-elb-web-a`, choose **Deregister** and confirm. It shows `Draining`. Then deregister `lab-elb-web-b` as well."
+        },
+        { "text": "Reload `http://` + **ALB DNS name** a few times. Then open `/api/seats`." },
+        {
+          "text": "Repair: start `lab-elb-web-b` again, choose **Register targets** in `lab-elb-web-tg`, select both instances, **Include as pending below** and **Register pending targets**."
+        }
+      ],
+      "verify": "With one server stopped, every reload shows `lab-elb-web-a`. With no targets, `/` returns `503 Service Temporarily Unavailable` while `/api/seats` still works through its own target group. After repair both targets are `Healthy` again."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The load balancer or target groups aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Targets stay `Unhealthy` with `Health checks failed with these codes: [404]`.",
+      "cause": "The health check path is wrong, or the user data didn't create `/health`.",
+      "fix": "Check **Health check path** is `/health` in the target group's **Health checks** tab, and that the user data was pasted completely."
+    },
+    {
+      "symptom": "Targets stay `Unhealthy` with `Request timed out`.",
+      "cause": "`lab-elb-web-sg` doesn't allow the load balancer's security group, or the ALB uses another security group.",
+      "fix": "The web group's HTTP rule must have `lab-elb-alb-sg` as source, and the ALB's **Security** tab must list `lab-elb-alb-sg`."
+    },
+    {
+      "symptom": "The ALB DNS name doesn't answer at all.",
+      "cause": "The ALB is still `Provisioning`, the browser switched to HTTPS, or `lab-elb-alb-sg` lacks the HTTP rule.",
+      "fix": "Wait for `Active`, type `http://` explicitly, and check the inbound rule."
+    },
+    {
+      "symptom": "`/api/seats` returns `502 Bad Gateway`.",
+      "cause": "The function returned something other than the expected response shape, or raised an error.",
+      "fix": "Deploy the code again exactly as given and check **Lambda** → **Monitor** → **View CloudWatch logs**."
+    },
+    {
+      "symptom": "Creating the Lambda target group fails with a permissions error.",
+      "cause": "The console couldn't add the invoke permission yet.",
+      "fix": "Wait ~10 seconds and create it again, or register the function from the target group's **Targets** tab."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**EC2** → **Load Balancers**: select `lab-elb-alb`, choose **Actions** → **Delete load balancer**, type `confirm` and delete."
+    },
+    {
+      "text": "**EC2** → **Target Groups**: select `lab-elb-web-tg` and `lab-elb-api-tg`, choose **Actions** → **Delete** and confirm."
+    },
+    {
+      "text": "**EC2** → **Instances**: select `lab-elb-web-a` and `lab-elb-web-b`, choose **Instance state** → **Terminate (delete) instance** and confirm."
+    },
+    {
+      "text": "**Lambda** → **Functions**: delete `lab-elb-api`. **CloudWatch** → **Log groups**: delete `/aws/lambda/lab-elb-api`."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete the role whose name starts with `lab-elb-api-role-`, and in **Policies** the matching `AWSLambdaBasicExecutionRole-` policy created for it."
+    },
+    {
+      "text": "When the instances show `Terminated`, open **Security Groups** and delete `lab-elb-web-sg` first, then `lab-elb-alb-sg` (the web group references it)."
+    },
+    {
+      "text": "Search for `lab-elb` in EC2 (load balancers, target groups, instances, security groups), Lambda, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Application Load Balancer",
+      "usage": "1 ALB for about 1 hour, a few hundred requests",
+      "freeTier": true,
+      "cost": "**About $0.03 per hour** (hourly charge plus LCUs) outside the free tier"
+    },
+    {
+      "service": "Amazon EC2",
+      "usage": "2 × t3.micro for about 1 hour",
+      "freeTier": true,
+      "cost": "About $0.02 outside the free tier"
+    },
+    {
+      "service": "Public IPv4 addresses",
+      "usage": "2 instance addresses and the ALB's addresses for about 1 hour",
+      "freeTier": true,
+      "cost": "$0.005 per address-hour outside the free tier"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "You need static IP addresses per AZ and millions of TCP connections with very low latency. Which load balancer?",
+      "answer": "A Network Load Balancer (layer 4)."
+    },
+    {
+      "question": "One load balancer must send `/api/*` to an API service and everything else to the website. Which type and feature?",
+      "answer": "An Application Load Balancer with a path-based listener rule forwarding to a different target group."
+    },
+    {
+      "question": "Clients get `503` from an ALB. What is the most likely cause?",
+      "answer": "The target group the rule forwards to has no registered or healthy targets."
+    },
+    {
+      "question": "How do you make instances reachable only through the load balancer?",
+      "answer": "Allow their port only from the load balancer's security group, referenced as the source of the instances' security group rule."
+    },
+    {
+      "question": "A deployment deregisters instances and some users see errors. Which setting gives in-flight requests time to finish?",
+      "answer": "The target group's deregistration delay (connection draining), 300 seconds by default."
+    }
+  ],
+  "extensions": [
+    "Turn on **stickiness** (load balancer generated cookie, 1 minute) in `lab-elb-web-tg` → **Attributes** and watch reloads stay on one server.",
+    "Add a weighted forward action that sends 90% of `/` to `lab-elb-web-tg` and 10% to a second target group, as for a canary release.",
+    "Create an Auto Scaling group (see the EC2 lab) attached to `lab-elb-web-tg` with **ELB** health checks, so failed servers are replaced, not just skipped."
+  ]
+}

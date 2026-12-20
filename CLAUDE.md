@@ -40,8 +40,14 @@ Environment notes:
   listed in `registry.ts`), drawn at `/roadmaps/<id>`. Service icons go in `frontend/public/aws-icons/<icon>.svg`
   (official AWS Architecture Icons; missing ones show initials). After adding services, run
   `python -I scripts\import_aws_icons.py <AWS icons PowerPoint toolkit .zip>`: it matches services by name, and
-  `data/icon-labels.json` holds the deck's spelling where it differs (`null`: no icon in the deck). Each file names its certification `badge`
+  `data/icon-labels.json` holds the deck's spelling where it differs (`null`: no icon in the deck; the script skips it, so a hand-added `<icon>.svg` such as
+  `sam.svg`, the SAM squirrel from the aws-sam-cli repo, stays). Each file names its certification `badge`
   (`frontend/public/cert-badges/<file>`, the root of the tree) and `theme` colors taken from it. ADR 0008, 0010.
+- Hands-on lab guides are JSON, one file per service: `frontend/src/features/roadmaps/labs/<service-id>.json` (shape in
+  `labs/schema.ts`, lazy-loaded from `labs/registry.ts`), shown in the drawer that opens when a service is clicked.
+  Write them with the `aws-lab-guide-json` skill (`.claude/skills/`); draw the diagram with `scripts\draw_lab_diagram.py`
+  (Graphviz + `diagrams` in `.dev\venv-diagrams`), then `npx vitest run src/features/roadmaps/labs`. Each user's edited
+  copy (highlights, text, images) is saved in the roadmaps service: `/api/v1/lab-notes/<service>`. ADR 0012.
 - Learning progress lives in the roadmaps service (`services/roadmaps/`, ADR 0011): `PUT`/`DELETE
   /api/v1/progress/<roadmap>/services/<service>` marks a service explored, `GET /api/v1/activity?tz=` feeds the
   activity calendar on Home. The frontend reaches it through rewrites in `next.config.ts`.

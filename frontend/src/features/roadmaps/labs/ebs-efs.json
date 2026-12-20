@@ -1,0 +1,419 @@
+{
+  "service": "ebs-efs",
+  "title": "Amazon EBS and EFS — A data volume with snapshots, and a file system shared by two servers",
+  "level": "intermediate",
+  "durationMinutes": 80,
+  "estimatedCost": "Under $0.10 if you clean up the same day (small volumes, t3.micro instances)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "An accounting firm runs two small servers in different Availability Zones. Each keeps its own working data on a block volume, and both need the same folder of shared invoices. You'll give one server an encrypted EBS data volume, snapshot it and restore it in the other AZ, then create an EFS file system that both servers mount and write to at the same time.",
+    "learn": [
+      "Choose between EBS (block, one AZ) and EFS (shared NFS file system, many AZs)",
+      "Create, attach, format and mount an encrypted gp3 volume",
+      "Take a snapshot and restore it as a new volume in another Availability Zone",
+      "Create an EFS file system with mount targets and an NFS security group",
+      "Mount EFS on two instances and share files between them",
+      "See the two classic failures: attaching across AZs and a closed NFS port"
+    ],
+    "services": [
+      { "name": "Amazon EBS", "role": "A data volume, its snapshot and the restored copy" },
+      { "name": "Amazon EFS", "role": "A regional file system mounted by both servers" },
+      {
+        "name": "Amazon EC2",
+        "role": "Two servers in us-east-1a and us-east-1b, reached with EC2 Instance Connect"
+      },
+      {
+        "name": "Amazon VPC",
+        "role": "Security groups for SSH from Instance Connect and NFS from the servers"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/ebs-efs/architecture.png",
+      "alt": "Server A in us-east-1a mounts an EBS data volume, snapshotted and restored as a volume for server B in us-east-1b; both servers mount the same EFS file system over NFS; attaching the first volume to server B fails because it is in another AZ."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(EC2 Instance Connect)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "server-a",
+        "label": "lab-ebs-efs-a",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2Instance",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "us-east-1a"]
+      },
+      {
+        "id": "volume",
+        "label": "lab-ebs-efs-data\n(gp3 1 GiB, /data)",
+        "icon": "ebs",
+        "diagramIcon": "aws.storage.ElasticBlockStoreEBSVolume",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "us-east-1a"]
+      },
+      {
+        "id": "snapshot",
+        "label": "lab-ebs-efs-snap",
+        "icon": "ebs",
+        "diagramIcon": "aws.storage.ElasticBlockStoreEBSSnapshot",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "server-b",
+        "label": "lab-ebs-efs-b",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2Instance",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "us-east-1b"]
+      },
+      {
+        "id": "restored",
+        "label": "lab-ebs-efs-restored\n(/data)",
+        "icon": "ebs",
+        "diagramIcon": "aws.storage.ElasticBlockStoreEBSVolume",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "us-east-1b"]
+      },
+      {
+        "id": "efs",
+        "label": "lab-ebs-efs-fs\n(/mnt/shared)",
+        "icon": "ebs",
+        "diagramIcon": "aws.storage.ElasticFileSystemEFS",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "server-a", "label": "Instance Connect (SSH)" },
+      { "from": "server-a", "to": "volume", "label": "Attach + mount" },
+      { "from": "volume", "to": "snapshot", "label": "Create snapshot" },
+      { "from": "snapshot", "to": "restored", "label": "Restore in us-east-1b" },
+      { "from": "server-b", "to": "restored", "label": "Attach + mount" },
+      { "from": "server-a", "to": "efs", "label": "NFS 2049" },
+      { "from": "server-b", "to": "efs", "label": "NFS 2049" },
+      { "from": "volume", "to": "server-b", "label": "Can't attach: other AZ", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to EC2, EBS and EFS).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "The account's **default VPC** in us-east-1, with its default subnets.",
+    "Formatting and mounting disks happens inside the servers, so you'll type a few Linux commands, only in **EC2 Instance Connect**, the browser terminal opened from the EC2 console. No key pair or local tools are needed.",
+    "Every resource in this lab is named `lab-ebs-efs` or starts with `lab-ebs-efs-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "Instances, volumes and public IPv4 addresses are billed by the hour outside the free tier. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "security-groups",
+      "title": "Create the security groups",
+      "goal": "Allow SSH to the servers only from EC2 Instance Connect, and NFS to EFS only from the servers.",
+      "why": "EC2 Instance Connect reaches the server over SSH from an AWS-owned address range, published as a managed **prefix list**, so you don't open port 22 to the world. EFS is reached over NFS (TCP 2049) through mount targets that have their own security group.",
+      "steps": [
+        { "text": "Open **EC2** → **Security Groups** → **Create security group**." },
+        {
+          "text": "Enter these values and choose **Create security group**. For the source, type `ec2-instance-connect` and pick the prefix list `com.amazonaws.us-east-1.ec2-instance-connect`.",
+          "fields": [
+            { "field": "Security group name", "value": "lab-ebs-efs-ec2-sg" },
+            { "field": "Description", "value": "SSH from EC2 Instance Connect" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Inbound rule — Type", "value": "SSH" },
+            {
+              "field": "Inbound rule — Source",
+              "value": "Custom → com.amazonaws.us-east-1.ec2-instance-connect"
+            }
+          ]
+        },
+        {
+          "text": "Create a second group. For the source, type `lab-ebs-efs-ec2-sg` and pick it.",
+          "fields": [
+            { "field": "Security group name", "value": "lab-ebs-efs-nfs-sg" },
+            { "field": "Description", "value": "NFS from the lab servers" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Inbound rule — Type", "value": "NFS" },
+            { "field": "Inbound rule — Source", "value": "Custom → lab-ebs-efs-ec2-sg" }
+          ]
+        }
+      ],
+      "verify": "`lab-ebs-efs-ec2-sg` allows TCP 22 from a `pl-…` prefix list; `lab-ebs-efs-nfs-sg` allows TCP 2049 from `lab-ebs-efs-ec2-sg`."
+    },
+    {
+      "id": "servers",
+      "title": "Launch two servers in two AZs",
+      "goal": "Launch `lab-ebs-efs-a` in `us-east-1a` and `lab-ebs-efs-b` in `us-east-1b` with the EFS mount helper installed.",
+      "why": "An EBS volume lives in one Availability Zone and attaches only to instances in that AZ. Two servers in two AZs show the difference with EFS, which every AZ in the region can mount.",
+      "steps": [
+        { "text": "Open **EC2** → **Instances** → **Launch instances**." },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            { "field": "Name", "value": "lab-ebs-efs-a" },
+            { "field": "Application and OS Images", "value": "Amazon Linux 2023 AMI (64-bit x86)" },
+            { "field": "Instance type", "value": "t3.micro (Free tier eligible)" },
+            { "field": "Key pair (login)", "value": "Proceed without a key pair" },
+            {
+              "field": "Network settings → Edit → Subnet",
+              "value": "The default subnet in us-east-1a"
+            },
+            { "field": "Auto-assign public IP", "value": "Enable" },
+            {
+              "field": "Firewall (security groups)",
+              "value": "Select existing security group → lab-ebs-efs-ec2-sg"
+            }
+          ]
+        },
+        {
+          "text": "Expand **Advanced details**, paste this into **User data** and choose **Launch instance**.",
+          "code": {
+            "language": "bash",
+            "title": "User data",
+            "content": "#!/bin/bash\ndnf install -y amazon-efs-utils"
+          }
+        },
+        {
+          "text": "Launch a second instance with **Name** `lab-ebs-efs-b`, **Subnet** the default subnet in `us-east-1b`, and the same other values and user data."
+        }
+      ],
+      "verify": "Both instances are `Running` with `3/3 checks passed`; the **Availability Zone** column shows `us-east-1a` and `us-east-1b`."
+    },
+    {
+      "id": "ebs-volume",
+      "title": "Create, attach and mount an EBS volume",
+      "goal": "Create an encrypted 1 GiB gp3 volume, attach it to `lab-ebs-efs-a` and write a file to it.",
+      "why": "EBS is network block storage for one instance at a time (except io1/io2 Multi-Attach). **gp3** is the general-purpose SSD with baseline 3,000 IOPS; **io2** for high, consistent IOPS; **st1**/**sc1** HDDs for throughput and cold data. A new volume is a blank disk: you create a file system before mounting it. Encryption uses KMS and also covers its snapshots.",
+      "steps": [
+        {
+          "text": "Open **EC2** → **Volumes** (under **Elastic Block Store**) → **Create volume**."
+        },
+        {
+          "text": "Enter these values and choose **Create volume**.",
+          "fields": [
+            { "field": "Volume type", "value": "General Purpose SSD (gp3)" },
+            { "field": "Size (GiB)", "value": "1" },
+            { "field": "Availability Zone", "value": "us-east-1a" },
+            { "field": "Snapshot ID", "value": "Don't create volume from a snapshot" },
+            { "field": "Encryption", "value": "Encrypt this volume (KMS key aws/ebs)" },
+            { "field": "Tag — Key Name", "value": "Value lab-ebs-efs-data" }
+          ]
+        },
+        {
+          "text": "When the volume is `Available`, select it → **Actions** → **Attach volume**. Choose **Instance** `lab-ebs-efs-a`, **Device name** `/dev/sdf` and choose **Attach volume**."
+        },
+        {
+          "text": "Open **Instances**, select `lab-ebs-efs-a` → **Connect** → **EC2 Instance Connect** tab, keep **Username** `ec2-user` and choose **Connect**. A terminal opens in a new tab."
+        },
+        {
+          "text": "Find the new 1 GiB disk (on these instances it's `/dev/nvme1n1`), format it, mount it and write a file.",
+          "code": {
+            "language": "bash",
+            "title": "Format and mount",
+            "content": "lsblk\nsudo mkfs -t xfs /dev/nvme1n1\nsudo mkdir -p /data\nsudo mount /dev/nvme1n1 /data\necho \"invoice 1001: 250 EUR, paid\" | sudo tee /data/invoices.txt\nsync\ndf -h /data"
+          },
+          "callout": {
+            "kind": "warning",
+            "text": "Only format the 1G disk that has no mount point in `lsblk`. Formatting the root disk (`nvme0n1`) would destroy the server."
+          }
+        }
+      ],
+      "verify": "`lsblk` lists `nvme1n1` of `1G` mounted on `/data`; `df -h /data` shows about 1 GiB; in the console the volume is `In-use` attached to `lab-ebs-efs-a`."
+    },
+    {
+      "id": "snapshot",
+      "title": "Snapshot the volume and restore it in another AZ",
+      "goal": "Create `lab-ebs-efs-snap`, restore it as a volume in `us-east-1b` and read the invoice from `lab-ebs-efs-b`.",
+      "why": "A snapshot is a point-in-time, incremental backup stored regionally (in S3, managed by EBS). It's the way to move a volume to another AZ, copy it to another region or account, and back up data: restoring creates a new volume with the data loaded lazily as it's read.",
+      "steps": [
+        {
+          "text": "In **Volumes**, select `lab-ebs-efs-data` → **Actions** → **Create snapshot**. Enter **Description** `lab-ebs-efs-snap`, add tag **Key** `Name` **Value** `lab-ebs-efs-snap`, and choose **Create snapshot**."
+        },
+        {
+          "text": "Open **Snapshots** and wait until `lab-ebs-efs-snap` shows **Snapshot status** `Completed` (a minute or two)."
+        },
+        {
+          "text": "Select it → **Actions** → **Create volume from snapshot**. Set **Volume type** `gp3`, **Availability Zone** `us-east-1b`, tag **Name** `lab-ebs-efs-restored`, and choose **Create volume**."
+        },
+        {
+          "text": "When it's `Available`, attach it to `lab-ebs-efs-b` as `/dev/sdf` (**Actions** → **Attach volume**)."
+        },
+        {
+          "text": "Connect to `lab-ebs-efs-b` with **EC2 Instance Connect** and mount it without formatting.",
+          "code": {
+            "language": "bash",
+            "title": "Mount the restored volume",
+            "content": "lsblk\nsudo mkdir -p /data\nsudo mount /dev/nvme1n1 /data\ncat /data/invoices.txt"
+          }
+        }
+      ],
+      "verify": "On `lab-ebs-efs-b`, `cat /data/invoices.txt` prints `invoice 1001: 250 EUR, paid`: the data moved from us-east-1a to us-east-1b through the snapshot. The restored volume is encrypted too."
+    },
+    {
+      "id": "efs",
+      "title": "Create an EFS file system and mount it on both servers",
+      "goal": "Create `lab-ebs-efs-fs` with mount targets in both AZs, mount it on both servers and share a file.",
+      "why": "EFS is a managed NFS file system that grows and shrinks automatically and that many instances, containers and Lambda functions can mount at once. A **Regional** file system has a mount target in each AZ; **lifecycle management** moves files you don't read to cheaper Infrequent Access and Archive classes.",
+      "steps": [
+        { "text": "Open **EFS** → **Create file system** → **Customize**." },
+        {
+          "text": "On **File system settings**, enter **Name** `lab-ebs-efs-fs`, keep **File system type** `Regional`, keep encryption on, leave the other settings as default and choose **Next**."
+        },
+        {
+          "text": "On **Network access**, choose the default **VPC**. Keep the mount targets for `us-east-1a` and `us-east-1b` (you can remove the others), and for each of them remove the default security group and choose `lab-ebs-efs-nfs-sg`. Choose **Next**, **Next**, then **Create**.",
+          "callout": {
+            "kind": "note",
+            "text": "**File system ID** — e.g. `fs-0123456789abcdef0`, in the file systems list."
+          }
+        },
+        {
+          "text": "Wait until the file system's **Network** tab shows the mount targets `Available` (1–2 minutes)."
+        },
+        {
+          "text": "In both Instance Connect terminals (`lab-ebs-efs-a` and `lab-ebs-efs-b`), mount the file system. Replace `REPLACE_WITH_FILE_SYSTEM_ID` with your **File system ID**.",
+          "code": {
+            "language": "bash",
+            "title": "Mount EFS",
+            "content": "sudo mkdir -p /mnt/shared\nsudo mount -t efs -o tls REPLACE_WITH_FILE_SYSTEM_ID:/ /mnt/shared\ndf -h /mnt/shared"
+          }
+        },
+        {
+          "text": "On `lab-ebs-efs-a` write a file; on `lab-ebs-efs-b` read it and add a line; back on `lab-ebs-efs-a` read it again.",
+          "code": {
+            "language": "bash",
+            "title": "Share a file",
+            "content": "echo \"written by $(hostname)\" | sudo tee -a /mnt/shared/shared-invoices.txt\ncat /mnt/shared/shared-invoices.txt"
+          }
+        }
+      ],
+      "verify": "`df -h` shows `/mnt/shared` with a size of `8.0E` (EFS reports exabytes because it has no fixed size). After running the share commands on both servers, `shared-invoices.txt` contains two lines, one written by each server."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: cross-AZ attach and a closed NFS port",
+      "goal": "Try attaching the us-east-1a volume to the server in us-east-1b, then block NFS and watch a mount time out.",
+      "why": "These are the two errors you meet most: an EBS volume can only attach in its own AZ (use a snapshot to move it), and EFS mounts hang when the mount target's security group doesn't allow TCP 2049 from the client.",
+      "steps": [
+        {
+          "text": "In **Volumes**, select `lab-ebs-efs-data` → **Actions** → **Detach volume** → **Detach** (on `lab-ebs-efs-a` first run `sudo umount /data`). When it's `Available`, choose **Actions** → **Attach volume** and open the **Instance** list: `lab-ebs-efs-b` isn't offered, only instances in `us-east-1a`. Choose **Cancel**."
+        },
+        {
+          "text": "Open **Security Groups** → `lab-ebs-efs-nfs-sg` → **Edit inbound rules**, delete the NFS rule and choose **Save rules**."
+        },
+        {
+          "text": "On `lab-ebs-efs-b`, unmount and try to mount again with a 30-second limit.",
+          "code": {
+            "language": "bash",
+            "title": "Mount with NFS blocked",
+            "content": "sudo umount /mnt/shared\nsudo timeout 30 mount -t efs -o tls REPLACE_WITH_FILE_SYSTEM_ID:/ /mnt/shared; echo \"exit code: $?\""
+          }
+        },
+        {
+          "text": "Repair: add the inbound rule back (**Type** `NFS`, **Source** `lab-ebs-efs-ec2-sg`), save, and run the mount command from the previous task again."
+        }
+      ],
+      "verify": "The attach dialog offers no instance in `us-east-1b`. With the NFS rule removed the mount hangs and ends with `exit code: 124` (timed out); after the repair it mounts and `cat /mnt/shared/shared-invoices.txt` works again."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Volumes, instances or the file system aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "EC2 Instance Connect fails with `Failed to connect to your instance`.",
+      "cause": "The instance has no public IP, the SSH rule doesn't use the Instance Connect prefix list, or the instance is still booting.",
+      "fix": "Check **Public IPv4 address**, the rule in `lab-ebs-efs-ec2-sg`, wait for `3/3 checks passed` and try again."
+    },
+    {
+      "symptom": "`mount: /data: wrong fs type, bad option, bad superblock`.",
+      "cause": "You mounted a new volume before running `mkfs`, or used the wrong device name.",
+      "fix": "Run `lsblk` and use the 1G device; on a brand new volume run `sudo mkfs -t xfs` first (never on a restored volume, which already has data)."
+    },
+    {
+      "symptom": "`mount -t efs` says `unknown filesystem type 'efs'`.",
+      "cause": "The `amazon-efs-utils` package from the user data isn't installed yet.",
+      "fix": "Run `sudo dnf install -y amazon-efs-utils` and mount again."
+    },
+    {
+      "symptom": "The EFS mount hangs even with the NFS rule in place.",
+      "cause": "The mount targets still use the default security group, or they aren't `Available` yet.",
+      "fix": "In **EFS** → the file system → **Network** → **Manage**, set `lab-ebs-efs-nfs-sg` on each mount target and wait for `Available`."
+    },
+    {
+      "symptom": "Creating the restored volume fails with an AZ error.",
+      "cause": "**Availability Zone** wasn't changed to `us-east-1b`, or the snapshot isn't `Completed`.",
+      "fix": "Wait for `Completed` and choose `us-east-1b` when creating the volume."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**EC2** → **Instances**: select `lab-ebs-efs-a` and `lab-ebs-efs-b`, choose **Instance state** → **Terminate (delete) instance** and confirm. Their root volumes are deleted with them; the data volumes are only detached."
+    },
+    {
+      "text": "**EC2** → **Volumes**: when `lab-ebs-efs-data` and `lab-ebs-efs-restored` show `Available`, select both, choose **Actions** → **Delete volume** and confirm."
+    },
+    {
+      "text": "**EC2** → **Snapshots**: select `lab-ebs-efs-snap`, choose **Actions** → **Delete snapshot** and confirm."
+    },
+    {
+      "text": "**EFS** → **File systems**: select `lab-ebs-efs-fs`, choose **Delete**, enter the file system ID and confirm (its mount targets go with it)."
+    },
+    {
+      "text": "When the instances are `Terminated` and the file system is gone, open **Security Groups** and delete `lab-ebs-efs-nfs-sg` first, then `lab-ebs-efs-ec2-sg`."
+    },
+    {
+      "text": "Search for `lab-ebs-efs` in EC2 (instances, volumes, snapshots, security groups) and EFS to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon EC2",
+      "usage": "2 × t3.micro for about 1.5 hours",
+      "freeTier": true,
+      "cost": "About $0.03 outside the free tier"
+    },
+    {
+      "service": "Public IPv4 addresses",
+      "usage": "2 addresses for about 1.5 hours",
+      "freeTier": true,
+      "cost": "$0.005 per address-hour outside the free tier"
+    },
+    {
+      "service": "Amazon EBS",
+      "usage": "Two 1 GiB gp3 volumes and a tiny snapshot for a few hours",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "Amazon EFS",
+      "usage": "A few KB for a few hours",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Ten EC2 instances in three AZs must read and write the same files. EBS or EFS?",
+      "answer": "EFS: a shared NFS file system mountable from every AZ. EBS attaches to one instance in one AZ (Multi-Attach is limited to io1/io2 in one AZ)."
+    },
+    {
+      "question": "How do you move an EBS volume's data to another Availability Zone?",
+      "answer": "Take a snapshot and create a new volume from it in the target AZ."
+    },
+    {
+      "question": "A database needs 20,000 consistent IOPS on one volume. Which EBS type?",
+      "answer": "Provisioned IOPS SSD (io2, or io1); gp3 can be raised to 16,000 IOPS."
+    },
+    {
+      "question": "An EFS mount hangs. What's the first thing to check?",
+      "answer": "That the mount target's security group allows inbound TCP 2049 (NFS) from the client's security group or address."
+    },
+    {
+      "question": "You copy an unencrypted snapshot and want the copy encrypted. Is that possible?",
+      "answer": "Yes: choose encryption with a KMS key when copying the snapshot (or when creating a volume from it)."
+    }
+  ],
+  "extensions": [
+    "Create an **EFS access point** with path `/invoices` and POSIX user `1000`, and mount it with `-o tls,accesspoint=fsap-…`.",
+    "Create a **Data Lifecycle Manager** policy that snapshots volumes tagged `Name=lab-ebs-efs-data` every 12 hours and keeps three.",
+    "Modify `lab-ebs-efs-data` to 2 GiB with 4,000 IOPS while it's attached (**Actions** → **Modify volume**) and grow the file system with `sudo xfs_growfs /data`."
+  ]
+}

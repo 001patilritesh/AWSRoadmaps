@@ -1,0 +1,489 @@
+{
+  "service": "iam",
+  "title": "AWS IAM — Least-privilege access for a reports team and its Lambda function",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.01 if you clean up the same day (everything here is in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A small company keeps its quarterly reports in an S3 bucket. Developers may read the reports but not change them or see the private HR folder, and a Lambda function must read one report on its own. You'll give people access through a group and a customer managed policy, protect the developer's sign-in with MFA, give the function its own role, and prove each permission works and each missing one fails.",
+    "learn": [
+      "Write an identity-based policy: principals, actions, resources and conditions",
+      "Give people access through groups instead of attaching policies to each user",
+      "Turn on MFA for an IAM user",
+      "Give an AWS service access with an IAM role and a trust policy",
+      "Apply least privilege down to an S3 prefix, and see an explicit deny win",
+      "Test permissions with the IAM policy simulator and read AccessDenied errors"
+    ],
+    "services": [
+      {
+        "name": "AWS IAM",
+        "role": "Users, a group, a customer managed policy, a role and the policy simulator"
+      },
+      { "name": "Amazon S3", "role": "The reports bucket the permissions protect" },
+      { "name": "AWS Lambda", "role": "A function that reads a report with its execution role" },
+      {
+        "name": "Amazon CloudWatch Logs",
+        "role": "Shows the function's AccessDenied error when a permission is missing"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/iam/architecture.png",
+      "alt": "The developer signs in with MFA as lab-iam-dev, gets permissions from the lab-iam-developers group and reads reports in S3; the Lambda function reads a report through its execution role and writes logs to CloudWatch; reading the private folder is denied."
+    },
+    "nodes": [
+      {
+        "id": "developer",
+        "label": "Developer\n(browser + MFA app)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "user",
+        "label": "lab-iam-dev\n(group lab-iam-developers)",
+        "icon": "iam",
+        "diagramIcon": "aws.security.IAMPermissions",
+        "group": ["AWS Cloud — us-east-1", "IAM (global)"]
+      },
+      {
+        "id": "role",
+        "label": "lab-iam-lambda-role",
+        "icon": "iam",
+        "diagramIcon": "aws.security.IAMRole",
+        "group": ["AWS Cloud — us-east-1", "IAM (global)"]
+      },
+      {
+        "id": "lambda",
+        "label": "lab-iam-reader",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "s3",
+        "label": "lab-iam-reports-<account ID>\nreports/  private/",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "/aws/lambda/lab-iam-reader",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "developer", "to": "user", "label": "Sign in with password + MFA code" },
+      { "from": "user", "to": "s3", "label": "List / GetObject reports/*" },
+      { "from": "lambda", "to": "role", "label": "Assume execution role" },
+      { "from": "lambda", "to": "s3", "label": "GetObject reports/q3-summary.txt" },
+      { "from": "lambda", "to": "logs", "label": "Logs", "kind": "logs" },
+      { "from": "s3", "to": "lambda", "label": "AccessDenied on private/*", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access. Don't do this lab as the root user: use an admin IAM user or IAM Identity Center user.",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. IAM itself is global, but the S3 bucket, Lambda function and logs live in the region you pick.",
+    "Every resource in this lab is named `lab-iam` or starts with `lab-iam-`, so you can find and delete them all at the end.",
+    "An authenticator app on your phone (Google Authenticator, Microsoft Authenticator, Authy or similar) for the MFA task.",
+    "A second browser or a private/incognito window, to sign in as the lab user while you stay signed in as admin.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "create-bucket",
+      "title": "Create the reports bucket and upload two files",
+      "goal": "Create an S3 bucket with a public-to-the-team `reports/` folder and a sensitive `private/` folder.",
+      "why": "Permissions only mean something against real resources. Two folders let you prove that a policy can allow one prefix of a bucket and leave the other out.",
+      "steps": [
+        {
+          "text": "Choose your account name at the top right of the console and copy the 12-digit **Account ID**.",
+          "callout": { "kind": "note", "text": "**Account ID** — 12 digits, e.g. `111122223333`." }
+        },
+        {
+          "text": "On your computer, create two text files. `q3-summary.txt` containing `Q3 revenue grew 12 percent.` and `salaries.txt` containing `Confidential: HR only.`"
+        },
+        { "text": "In the console search bar, type **S3** and open it. Choose **Create bucket**." },
+        {
+          "text": "Enter these values, leave all other settings as default and choose **Create bucket**.",
+          "fields": [
+            { "field": "Bucket type", "value": "General purpose" },
+            { "field": "Bucket name", "value": "lab-iam-reports-ACCOUNT_ID" },
+            { "field": "Block all public access", "value": "On (selected)" }
+          ],
+          "callout": {
+            "kind": "note",
+            "text": "Bucket names are global, so replace `ACCOUNT_ID` with your **Account ID**, e.g. `lab-iam-reports-111122223333`. **Bucket name** — write it down."
+          }
+        },
+        {
+          "text": "Open the bucket, choose **Create folder**, name it `reports` and choose **Create folder**. Do the same for a folder named `private`."
+        },
+        {
+          "text": "Open the `reports/` folder, choose **Upload** → **Add files**, pick `q3-summary.txt` and choose **Upload**. Then open `private/` and upload `salaries.txt` the same way."
+        }
+      ],
+      "verify": "The bucket shows two folders, `private/` and `reports/`. Inside `reports/` you see `q3-summary.txt` and inside `private/` you see `salaries.txt`, each a few bytes."
+    },
+    {
+      "id": "create-policy",
+      "title": "Write a least-privilege customer managed policy",
+      "goal": "Create `lab-iam-reports-read`, a policy that lists the bucket and reads only `reports/`.",
+      "why": "A policy is a list of statements: **Effect** (Allow or Deny), **Action** (API calls), **Resource** (ARNs) and an optional **Condition**. Anything not allowed is implicitly denied, so least privilege means allowing only what the job needs. Note that listing is an action on the bucket ARN, while reading is an action on object ARNs (`bucket/key`).",
+      "steps": [
+        {
+          "text": "In the console search bar, type **IAM** and open it. In the left menu choose **Policies** → **Create policy**."
+        },
+        {
+          "text": "Under **Policy editor**, choose **JSON**, delete the sample and paste this policy. Replace both `REPLACE_WITH_BUCKET_NAME` with your **Bucket name**.",
+          "code": {
+            "language": "json",
+            "title": "lab-iam-reports-read",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"SeeBucketsInConsole\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"s3:ListAllMyBuckets\", \"s3:GetBucketLocation\"],\n      \"Resource\": \"*\"\n    },\n    {\n      \"Sid\": \"ListReportsFolder\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"s3:ListBucket\",\n      \"Resource\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME\",\n      \"Condition\": {\n        \"StringLike\": { \"s3:prefix\": [\"\", \"reports/*\"] }\n      }\n    },\n    {\n      \"Sid\": \"ReadReports\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"s3:GetObject\",\n      \"Resource\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/reports/*\"\n    }\n  ]\n}"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "The **Condition** on `s3:prefix` lets the user list the bucket's top level (`\"\"`) and inside `reports/`, but not inside `private/`."
+          }
+        },
+        {
+          "text": "Choose **Next**. Enter **Policy name** `lab-iam-reports-read` and **Description** `Read-only access to the reports folder`, then choose **Create policy**."
+        }
+      ],
+      "verify": "In **Policies**, filter by `lab-iam`: `lab-iam-reports-read` is listed with **Type** `Customer managed`. Open it: the **Permissions** tab summary shows **S3** with **Limited: List, Read**."
+    },
+    {
+      "id": "group-and-user",
+      "title": "Create a group and a developer user",
+      "goal": "Create the group `lab-iam-developers` with the policy, and the user `lab-iam-dev` in it.",
+      "why": "Attach policies to groups, not users: a new developer gets the right access by joining the group, and leaving the group removes it. A user is a long-term identity (password, access keys); a group is not an identity, it only carries policies.",
+      "steps": [
+        {
+          "text": "In **IAM**, choose **User groups** → **Create group**. Enter **User group name** `lab-iam-developers`, in **Attach permissions policies** search for `lab-iam-reports-read`, select it and choose **Create user group**."
+        },
+        { "text": "Choose **Users** → **Create user**." },
+        {
+          "text": "Enter these values and choose **Next**.",
+          "fields": [
+            { "field": "User name", "value": "lab-iam-dev" },
+            { "field": "Provide user access to the AWS Management Console", "value": "Selected" },
+            {
+              "field": "Are you providing console access to a person?",
+              "value": "I want to create an IAM user"
+            },
+            {
+              "field": "Console password",
+              "value": "Custom password — a strong password you choose"
+            },
+            { "field": "Users must create a new password at next sign-in", "value": "Cleared" }
+          ],
+          "callout": {
+            "kind": "note",
+            "text": "**Dev password** — the custom password you chose for `lab-iam-dev`."
+          }
+        },
+        {
+          "text": "On **Set permissions**, choose **Add user to group**, select `lab-iam-developers` and choose **Next**, then **Create user**."
+        },
+        {
+          "text": "On the confirmation page, copy the **Console sign-in URL** and choose **Return to users list**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Sign-in URL** — e.g. `https://111122223333.signin.aws.amazon.com/console`. Also on the **IAM** dashboard under **AWS Account**."
+          }
+        }
+      ],
+      "verify": "Open **Users** → `lab-iam-dev` → **Permissions** tab: `lab-iam-reports-read` is listed with **Attached via** `Group lab-iam-developers`. The **Groups** tab shows `lab-iam-developers`."
+    },
+    {
+      "id": "turn-on-mfa",
+      "title": "Turn on MFA for the developer",
+      "goal": "Assign a virtual MFA device to `lab-iam-dev` and sign in with it.",
+      "why": "A password alone can be phished or guessed. MFA adds a code from a device the person holds, so a stolen password isn't enough. The exam expects MFA on every human user and on the root user.",
+      "steps": [
+        {
+          "text": "In **Users**, open `lab-iam-dev`, choose the **Security credentials** tab and, under **Multi-factor authentication (MFA)**, choose **Assign MFA device**."
+        },
+        {
+          "text": "Enter **Device name** `lab-iam-dev-mfa`, choose **Authenticator app** and choose **Next**."
+        },
+        {
+          "text": "Choose **Show QR code** and scan it with your authenticator app. Type two consecutive codes into **MFA code 1** and **MFA code 2** and choose **Add MFA**.",
+          "callout": {
+            "kind": "tip",
+            "text": "Wait for the code to change before typing the second one: the two codes must be consecutive."
+          }
+        },
+        {
+          "text": "In your private window, open the **Sign-in URL**. Sign in with **IAM user name** `lab-iam-dev` and the **Dev password**, then type the current code from the app."
+        }
+      ],
+      "verify": "In the admin window, the user's **Security credentials** tab lists `lab-iam-dev-mfa` with **Type** `Virtual`. In the private window you're signed in and the top right shows `lab-iam-dev @ ACCOUNT_ID`."
+    },
+    {
+      "id": "test-as-developer",
+      "title": "Test the developer's access",
+      "goal": "Confirm `lab-iam-dev` can read `reports/` and nothing else.",
+      "why": "Every API call is evaluated against the caller's policies: no Allow means an implicit deny. Testing both what should work and what shouldn't is how you check least privilege.",
+      "steps": [
+        {
+          "text": "In the private window (as `lab-iam-dev`), open **S3**. Your bucket is listed. Open it, open `reports/`, select `q3-summary.txt` and choose **Download** (or **Open**). The file opens."
+        },
+        {
+          "text": "Go back to the bucket and open `private/`. The console shows an error that you don't have permission to list objects."
+        },
+        {
+          "text": "Open `reports/` again and choose **Upload** → **Add files**, pick `salaries.txt` and choose **Upload**. The upload **Failed** with `Access Denied`."
+        },
+        {
+          "text": "Open **EC2** or **Lambda**. The pages show permission errors: the user only has the S3 actions in the group's policy."
+        }
+      ],
+      "verify": "As `lab-iam-dev`: downloading `reports/q3-summary.txt` works; listing `private/` and uploading anything fail with access denied messages."
+    },
+    {
+      "id": "lambda-role",
+      "title": "Create an execution role and a Lambda function",
+      "goal": "Create `lab-iam-lambda-role` that only Lambda can assume, and a function `lab-iam-reader` that uses it.",
+      "why": "Code running on AWS never uses a user's access keys: it uses a role. A role has two policies: a **trust policy** (who may assume it, here the Lambda service) and **permissions policies** (what it may do). Lambda gets temporary credentials for the role each time it runs.",
+      "steps": [
+        {
+          "text": "Back in the admin window, in **IAM** choose **Roles** → **Create role**. Choose **Trusted entity type** `AWS service`, **Service or use case** `Lambda`, and choose **Next**."
+        },
+        {
+          "text": "Search for `AWSLambdaBasicExecutionRole`, select it and choose **Next**. Enter **Role name** `lab-iam-lambda-role` and choose **Create role**.",
+          "callout": {
+            "kind": "tip",
+            "text": "Open the role's **Trust relationships** tab: the trust policy allows `lambda.amazonaws.com` to call `sts:AssumeRole`. That's what makes it a Lambda role."
+          }
+        },
+        {
+          "text": "Open `lab-iam-lambda-role`, choose **Add permissions** → **Create inline policy**, choose **JSON** and paste this policy. Replace `REPLACE_WITH_BUCKET_NAME` with your **Bucket name**.",
+          "code": {
+            "language": "json",
+            "title": "lab-iam-read-q3-report",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ReadOneReport\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"s3:GetObject\",\n      \"Resource\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/reports/*\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Choose **Next**, enter **Policy name** `lab-iam-read-q3-report` and choose **Create policy**.",
+          "callout": {
+            "kind": "warning",
+            "text": "A new or changed role can take ~10 seconds to be usable. If the first test fails with AccessDenied, wait and test again."
+          }
+        },
+        { "text": "Open **Lambda** → **Functions** → **Create function**." },
+        {
+          "text": "Choose **Author from scratch**, enter these values and choose **Create function**.",
+          "fields": [
+            { "field": "Function name", "value": "lab-iam-reader" },
+            { "field": "Runtime", "value": "Python 3.14 (or the newest Python 3 listed)" },
+            { "field": "Architecture", "value": "arm64" },
+            { "field": "Change default execution role", "value": "Use an existing role" },
+            { "field": "Existing role", "value": "lab-iam-lambda-role" }
+          ]
+        },
+        {
+          "text": "In the **Code** tab, replace the contents of `lambda_function.py` with this code and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import os\n\nimport boto3\n\ns3 = boto3.client(\"s3\")\n\n\ndef lambda_handler(event, context):\n    bucket = os.environ[\"BUCKET\"]\n    key = event.get(\"key\", \"reports/q3-summary.txt\")\n    body = s3.get_object(Bucket=bucket, Key=key)[\"Body\"].read().decode(\"utf-8\")\n    print(f\"Read {key} from {bucket}\")\n    return {\"key\": key, \"text\": body.strip()}\n"
+          }
+        },
+        {
+          "text": "Choose the **Configuration** tab → **Environment variables** → **Edit** → **Add environment variable**. Enter **Key** `BUCKET` and **Value** your **Bucket name**, then choose **Save**."
+        },
+        {
+          "text": "Choose the **Test** tab, enter **Event name** `read-report`, replace the event JSON with this one and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "read-report",
+            "content": "{\n  \"key\": \"reports/q3-summary.txt\"\n}"
+          }
+        }
+      ],
+      "verify": "The test shows **Executing function: succeeded** and the response `{\"key\": \"reports/q3-summary.txt\", \"text\": \"Q3 revenue grew 12 percent.\"}`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: read the private folder",
+      "goal": "Make the function read `private/salaries.txt`, watch it fail, and find the error in the logs.",
+      "why": "A missing permission is the most common error you'll debug. The error message names the principal (the role's session), the action and the resource, which tells you exactly what policy is missing.",
+      "steps": [
+        {
+          "text": "In the **Test** tab, create a new event named `read-private` with this JSON and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "read-private",
+            "content": "{\n  \"key\": \"private/salaries.txt\"\n}"
+          }
+        },
+        {
+          "text": "The result is **Executing function: failed** with `errorType` `ClientError` and a message containing `AccessDenied` ... `when calling the GetObject operation`."
+        },
+        {
+          "text": "Choose the **Monitor** tab → **View CloudWatch logs**, open the newest log stream and find the same error, including the assumed-role ARN `arn:aws:sts::ACCOUNT_ID:assumed-role/lab-iam-lambda-role/lab-iam-reader`.",
+          "callout": {
+            "kind": "tip",
+            "text": "The caller is an **assumed-role** session, not the role itself: Lambda used AWS STS to get temporary credentials for `lab-iam-lambda-role`."
+          }
+        },
+        {
+          "text": "Run the `read-report` event again: it still succeeds. The role allows `reports/*` only, exactly as written."
+        }
+      ],
+      "verify": "`read-private` fails with AccessDenied in the console and in the log group `/aws/lambda/lab-iam-reader`; `read-report` still succeeds."
+    },
+    {
+      "id": "explicit-deny",
+      "title": "See an explicit deny win, with the policy simulator",
+      "goal": "Add a Deny for one report to the developer and confirm it overrides the group's Allow.",
+      "why": "IAM evaluates every applicable policy: an explicit **Deny** anywhere always wins over any **Allow**. Guardrails such as \"nobody may delete the audit log\" are written as Deny statements for this reason. The policy simulator lets you test this without signing in as the user.",
+      "steps": [
+        {
+          "text": "In the admin window, open **IAM** → **Users** → `lab-iam-dev` → **Add permissions** → **Create inline policy** → **JSON**, and paste this policy. Replace `REPLACE_WITH_BUCKET_NAME` with your **Bucket name**.",
+          "code": {
+            "language": "json",
+            "title": "lab-iam-deny-q3",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"DenyQ3Report\",\n      \"Effect\": \"Deny\",\n      \"Action\": \"s3:GetObject\",\n      \"Resource\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/reports/q3-summary.txt\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Choose **Next**, enter **Policy name** `lab-iam-deny-q3` and choose **Create policy**."
+        },
+        {
+          "text": "In a new tab of the admin window, open the IAM policy simulator at `https://policysim.aws.amazon.com`. In the left panel choose **Users** → `lab-iam-dev`."
+        },
+        {
+          "text": "In **Select service** choose **S3**, in **Select actions** choose `GetObject`. Expand **GetObject**, set **Resource** to `arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/reports/q3-summary.txt` (with your bucket name) and choose **Run Simulation**."
+        },
+        {
+          "text": "The result is **denied** — **Explicitly denied**, and **Show statement** points at `lab-iam-deny-q3`. Change the resource to `.../reports/other.txt` and run again: **allowed**."
+        },
+        {
+          "text": "In the private window (as `lab-iam-dev`), try to download `reports/q3-summary.txt` again. It now fails with access denied."
+        }
+      ],
+      "verify": "The simulator shows **Explicitly denied** for the Q3 report and **allowed** for another key in `reports/`; the developer can no longer download `q3-summary.txt`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The bucket or the Lambda function isn't listed.",
+      "cause": "Wrong region selected. IAM is global, but S3 buckets, functions and logs are regional.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "The Lambda test fails with AccessDenied right after you created or edited the role.",
+      "cause": "IAM changes take a few seconds to reach every region (eventual consistency).",
+      "fix": "Wait ~10 seconds and choose **Test** again."
+    },
+    {
+      "symptom": "Creating a policy fails with `This policy contains a syntax error` or `Malformed policy`.",
+      "cause": "The pasted JSON was changed: a missing quote, a trailing comma, or the placeholder left in.",
+      "fix": "Paste the policy again and replace only the `REPLACE_WITH_BUCKET_NAME` text with your bucket name, keeping the quotes."
+    },
+    {
+      "symptom": "`lab-iam-dev` can download `reports/q3-summary.txt`, but listing `reports/` shows an error.",
+      "cause": "The `s3:ListBucket` statement has the wrong bucket ARN or the condition was edited.",
+      "fix": "Check the policy resource is `arn:aws:s3:::BUCKET` with no `/` at the end, and the condition lists `\"\"` and `reports/*`."
+    },
+    {
+      "symptom": "Even `read-report` fails with AccessDenied.",
+      "cause": "The `BUCKET` environment variable doesn't match the bucket name in the inline policy, or the inline policy wasn't saved.",
+      "fix": "Compare **Configuration** → **Environment variables** with the role's `lab-iam-read-q3-report` policy; both must use your exact **Bucket name**."
+    },
+    {
+      "symptom": "Adding the MFA device fails with `Invalid MFA codes`.",
+      "cause": "The two codes weren't consecutive, or your phone's clock is off.",
+      "fix": "Wait for a fresh code, type it, wait for the next one, type that. Turn on automatic time on the phone."
+    },
+    {
+      "symptom": "Signing in as `lab-iam-dev` says the password is wrong.",
+      "cause": "You used the root sign-in page instead of the account's IAM sign-in URL.",
+      "fix": "Open the **Sign-in URL** with your account ID in it, then use `lab-iam-dev` as the IAM user name."
+    }
+  ],
+  "cleanup": [
+    { "text": "Sign out of the private window." },
+    {
+      "text": "**Lambda** → **Functions**: select `lab-iam-reader`, choose **Actions** → **Delete**, type `confirm` and choose **Delete**."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: select `/aws/lambda/lab-iam-reader`, choose **Actions** → **Delete log group(s)** and confirm."
+    },
+    {
+      "text": "**IAM** → **Roles**: select `lab-iam-lambda-role`, choose **Delete**, type the role name and confirm (its inline policy goes with it)."
+    },
+    {
+      "text": "**IAM** → **Users** → `lab-iam-dev` → **Security credentials**: select `lab-iam-dev-mfa` and choose **Remove**. Then in **Users**, select `lab-iam-dev`, choose **Delete**, type the user name and confirm. Remove the entry from your authenticator app."
+    },
+    {
+      "text": "**IAM** → **User groups**: select `lab-iam-developers`, choose **Delete**, type the group name and confirm."
+    },
+    {
+      "text": "**IAM** → **Policies**: filter by `lab-iam`, select `lab-iam-reports-read`, choose **Actions** → **Delete**, type the policy name and confirm."
+    },
+    {
+      "text": "**S3**: select your `lab-iam-reports-` bucket and choose **Empty**, type `permanently delete` and confirm. Then select it again, choose **Delete**, type the bucket name and confirm."
+    },
+    {
+      "text": "Search for `lab-iam` in IAM (users, groups, roles, policies), S3, Lambda and CloudWatch Logs to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS IAM",
+      "usage": "1 user, 1 group, 1 role, 2 policies, MFA",
+      "freeTier": true,
+      "cost": "$0.00 — IAM is free"
+    },
+    {
+      "service": "Amazon S3",
+      "usage": "2 tiny objects, a few requests",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few test invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon CloudWatch Logs",
+      "usage": "A few KB of logs",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "A user is in a group whose policy allows `s3:GetObject` on `reports/*`, and the user also has an inline policy denying `s3:GetObject` on one report. Can they read it?",
+      "answer": "No. An explicit Deny in any applicable policy always overrides an Allow."
+    },
+    {
+      "question": "Why does the policy put `s3:ListBucket` on `arn:aws:s3:::bucket` but `s3:GetObject` on `arn:aws:s3:::bucket/reports/*`?",
+      "answer": "Listing is an action on the bucket resource; reading is an action on object resources, whose ARNs include the key."
+    },
+    {
+      "question": "What are the two policies every IAM role has, and what does each decide?",
+      "answer": "The trust policy decides who may assume the role (here `lambda.amazonaws.com`); permissions policies decide what the role may do once assumed."
+    },
+    {
+      "question": "Why should a Lambda function use an execution role instead of an IAM user's access keys stored in an environment variable?",
+      "answer": "The role gives short-lived credentials that rotate automatically and are never stored in code or configuration; long-term keys can leak and must be rotated by hand."
+    },
+    {
+      "question": "A call fails and the error names `arn:aws:sts::111122223333:assumed-role/app-role/session`. Where do you add the missing permission?",
+      "answer": "To the role `app-role`'s permissions policies; the assumed-role ARN is a session of that role."
+    }
+  ],
+  "extensions": [
+    "Add a statement to `lab-iam-reports-read` that denies everything unless `aws:MultiFactorAuthPresent` is `true`, then test it with the policy simulator's context keys.",
+    "Use **IAM Access Analyzer** → **Unused access** or the role's **Last accessed** tab to see which permissions were actually used.",
+    "Set a **permissions boundary** on `lab-iam-dev` that allows only S3, then attach `AdministratorAccess` to the user and confirm they still can't use EC2."
+  ]
+}

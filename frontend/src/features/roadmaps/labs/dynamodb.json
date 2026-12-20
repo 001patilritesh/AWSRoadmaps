@@ -1,0 +1,412 @@
+{
+  "service": "dynamodb",
+  "title": "Amazon DynamoDB — An orders table with keys, indexes, consistency, TTL and streams",
+  "level": "intermediate",
+  "durationMinutes": 80,
+  "estimatedCost": "Under $0.01 if you clean up the same day (on-demand table and Lambda in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A food-delivery app stores every order in DynamoDB. Customers list their own orders by date, the kitchen lists orders by status, old orders expire on their own, and every change feeds a function that could update dashboards. You'll design the keys and indexes for those access patterns, measure what strong reads and scans cost, protect writes with a condition, turn on TTL and stream changes to Lambda.",
+    "learn": [
+      "Design a partition key and sort key from access patterns",
+      "Add a local and a global secondary index, and know which one allows strongly consistent reads",
+      "Compare Query and Scan by the capacity they consume",
+      "Measure eventually vs strongly consistent reads",
+      "Expire items with TTL and preview what would expire",
+      "Process item changes with DynamoDB Streams and Lambda, and know where DAX fits"
+    ],
+    "services": [
+      {
+        "name": "Amazon DynamoDB",
+        "role": "The orders table, its two indexes, TTL and the stream"
+      },
+      {
+        "name": "AWS Lambda",
+        "role": "An orders API function that reads and writes, and a stream processor"
+      },
+      {
+        "name": "AWS IAM",
+        "role": "Execution roles scoped to the table, its indexes and its stream"
+      },
+      {
+        "name": "Amazon CloudWatch Logs",
+        "role": "Shows the stream records the processor receives"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/dynamodb/architecture.png",
+      "alt": "You invoke the orders API function, which queries the table, its LSI and GSI and writes with conditions; the table's stream invokes the stream logger, which writes to CloudWatch Logs; TTL deletes expired orders; strongly consistent reads on the GSI are rejected."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(Lambda test events)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "api",
+        "label": "lab-dynamodb-orders-api",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "table",
+        "label": "lab-dynamodb-orders\nPK customerId, SK orderTs\nLSI by-total, TTL expiresAt",
+        "icon": "dynamodb",
+        "diagramIcon": "aws.database.DynamodbTable",
+        "group": ["AWS Cloud — us-east-1", "Amazon DynamoDB"]
+      },
+      {
+        "id": "gsi",
+        "label": "GSI lab-dynamodb-by-status\nPK status, SK orderTs",
+        "icon": "dynamodb",
+        "diagramIcon": "aws.database.DynamodbGSI",
+        "group": ["AWS Cloud — us-east-1", "Amazon DynamoDB"]
+      },
+      {
+        "id": "stream",
+        "label": "Stream\n(new and old images)",
+        "icon": "dynamodb",
+        "diagramIcon": "aws.database.DynamodbStreams",
+        "group": ["AWS Cloud — us-east-1", "Amazon DynamoDB"]
+      },
+      {
+        "id": "logger",
+        "label": "lab-dynamodb-stream-logger",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "CloudWatch Logs",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "api", "label": "Test event (action)" },
+      { "from": "api", "to": "table", "label": "Query / GetItem / PutItem" },
+      { "from": "api", "to": "gsi", "label": "Query by status" },
+      { "from": "table", "to": "stream", "label": "Item changes" },
+      { "from": "stream", "to": "logger", "label": "Batches of records" },
+      { "from": "logger", "to": "logs", "label": "Logs", "kind": "logs" },
+      { "from": "gsi", "to": "api", "label": "Strong read: ValidationException", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to DynamoDB, Lambda, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-dynamodb` or starts with `lab-dynamodb-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "create-table",
+      "title": "Design and create the orders table",
+      "goal": "Create `lab-dynamodb-orders` with keys `customerId` + `orderTs`, an LSI on `totalCents` and a GSI on `status`.",
+      "why": "DynamoDB tables are designed from access patterns. The **partition key** spreads data (all of one customer's orders sit together); the **sort key** orders items within it and allows range conditions (`begins_with`, `between`). An **LSI** keeps the partition key with another sort key and must be created with the table; a **GSI** has its own keys, can be added any time, and has its own capacity.",
+      "steps": [
+        {
+          "text": "In the console search bar, type **DynamoDB** and open it. Choose **Tables** → **Create table**."
+        },
+        {
+          "text": "Enter these values and choose **Customize settings** under **Table settings**.",
+          "fields": [
+            { "field": "Table name", "value": "lab-dynamodb-orders" },
+            { "field": "Partition key", "value": "customerId (String)" },
+            { "field": "Sort key", "value": "orderTs (String)" }
+          ]
+        },
+        { "text": "Under **Read/write capacity settings**, choose **Capacity mode** `On-demand`." },
+        {
+          "text": "Under **Secondary indexes**, choose **Create local index** and enter these values, then **Create index**.",
+          "fields": [
+            { "field": "Sort key", "value": "totalCents (Number)" },
+            { "field": "Index name", "value": "lab-dynamodb-by-total" },
+            { "field": "Attribute projections", "value": "All" }
+          ]
+        },
+        {
+          "text": "Choose **Create global index** and enter these values, then **Create index**.",
+          "fields": [
+            { "field": "Partition key", "value": "status (String)" },
+            { "field": "Sort key", "value": "orderTs (String)" },
+            { "field": "Index name", "value": "lab-dynamodb-by-status" },
+            { "field": "Attribute projections", "value": "All" }
+          ]
+        },
+        {
+          "text": "Leave all other settings as default and choose **Create table**. Wait for **Status** `Active` (under a minute)."
+        }
+      ],
+      "verify": "Open `lab-dynamodb-orders` → **Indexes** tab: `lab-dynamodb-by-total` is listed under local indexes and `lab-dynamodb-by-status` under global indexes with **Status** `Active`. **Additional settings** shows **Capacity mode** `On-demand`."
+    },
+    {
+      "id": "orders-api",
+      "title": "Create the orders API function and load data",
+      "goal": "Create `lab-dynamodb-orders-api` with a role limited to the table and its indexes, and seed six orders.",
+      "why": "A function lets you see what the console hides: the capacity each request consumes. Index ARNs (`table/NAME/index/*`) need their own entry in the policy, or index queries are denied.",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → **Create role**. Choose **AWS service** → **Lambda**, choose **Next**, select `AWSLambdaBasicExecutionRole`, choose **Next**, enter **Role name** `lab-dynamodb-api-role` and choose **Create role**."
+        },
+        {
+          "text": "Open the role → **Add permissions** → **Create inline policy** → **JSON**, paste this policy, replace both `REPLACE_WITH_ACCOUNT_ID` with your 12-digit account ID (account menu, top right), and save it as `lab-dynamodb-orders-access`.",
+          "code": {
+            "language": "json",
+            "title": "lab-dynamodb-orders-access",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"OrdersTableAndIndexes\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\n        \"dynamodb:BatchWriteItem\",\n        \"dynamodb:PutItem\",\n        \"dynamodb:GetItem\",\n        \"dynamodb:UpdateItem\",\n        \"dynamodb:Query\",\n        \"dynamodb:Scan\"\n      ],\n      \"Resource\": [\n        \"arn:aws:dynamodb:us-east-1:REPLACE_WITH_ACCOUNT_ID:table/lab-dynamodb-orders\",\n        \"arn:aws:dynamodb:us-east-1:REPLACE_WITH_ACCOUNT_ID:table/lab-dynamodb-orders/index/*\"\n      ]\n    }\n  ]\n}"
+          },
+          "callout": {
+            "kind": "warning",
+            "text": "A new role can take ~10 seconds to be usable. If the first test fails with AccessDenied, wait and test again."
+          }
+        },
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch** and enter these values, then choose **Create function**.",
+          "fields": [
+            { "field": "Function name", "value": "lab-dynamodb-orders-api" },
+            { "field": "Runtime", "value": "Python 3.14 (or the newest Python 3 listed)" },
+            { "field": "Architecture", "value": "arm64" },
+            { "field": "Execution role", "value": "Use an existing role → lab-dynamodb-api-role" }
+          ]
+        },
+        {
+          "text": "Replace `lambda_function.py` with this code and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\nimport time\n\nimport boto3\nfrom boto3.dynamodb.conditions import Attr, Key\n\nTABLE = boto3.resource(\"dynamodb\").Table(\"lab-dynamodb-orders\")\nANA = \"c-ana\"\nNOW = int(time.time())\nORDERS = [\n    (ANA, \"2026-05-28T19:10:00Z\", \"o-1001\", \"DELIVERED\", 2350),\n    (ANA, \"2026-06-02T12:30:00Z\", \"o-1002\", \"DELIVERED\", 4100),\n    (ANA, \"2026-06-09T20:05:00Z\", \"o-1003\", \"PREPARING\", 1875),\n    (\"c-ben\", \"2026-06-03T13:00:00Z\", \"o-2001\", \"PREPARING\", 3200),\n    (\"c-ben\", \"2026-06-08T18:45:00Z\", \"o-2002\", \"ON_THE_WAY\", 1290),\n    (\"c-cleo\", \"2025-01-15T09:00:00Z\", \"o-3001\", \"DELIVERED\", 990),\n]\n\n\ndef item(customer, ts, order_id, status, cents):\n    order = {\"customerId\": customer, \"orderTs\": ts, \"orderId\": order_id,\n             \"status\": status, \"totalCents\": cents}\n    if ts.startswith(\"2025\"):\n        order[\"expiresAt\"] = NOW - 86400  # already in the past: TTL will delete it\n    return order\n\n\ndef capacity(response):\n    return response.get(\"ConsumedCapacity\", {}).get(\"CapacityUnits\")\n\n\ndef lambda_handler(event, context):\n    action = event[\"action\"]\n    if action == \"seed\":\n        with TABLE.batch_writer() as batch:\n            for order in ORDERS:\n                batch.put_item(Item=item(*order))\n        result = {\"written\": len(ORDERS)}\n    elif action == \"june\":\n        r = TABLE.query(KeyConditionExpression=Key(\"customerId\").eq(ANA)\n                        & Key(\"orderTs\").begins_with(\"2026-06\"), ReturnConsumedCapacity=\"TOTAL\")\n        result = {\"orders\": [o[\"orderId\"] for o in r[\"Items\"]], \"capacity\": capacity(r)}\n    elif action == \"biggest\":\n        r = TABLE.query(IndexName=\"lab-dynamodb-by-total\", KeyConditionExpression=Key(\"customerId\").eq(ANA),\n                        ScanIndexForward=False, Limit=1)\n        result = {\"biggest\": r[\"Items\"][0][\"orderId\"]}\n    elif action == \"reads\":\n        key = {\"customerId\": ANA, \"orderTs\": \"2026-06-02T12:30:00Z\"}\n        result = {}\n        for consistent in (False, True):\n            r = TABLE.get_item(Key=key, ConsistentRead=consistent, ReturnConsumedCapacity=\"TOTAL\")\n            result[\"strong\" if consistent else \"eventual\"] = capacity(r)\n    elif action == \"kitchen\":\n        consistent = event.get(\"consistent\", False)\n        q = TABLE.query(IndexName=\"lab-dynamodb-by-status\", KeyConditionExpression=Key(\"status\").eq(\"PREPARING\"),\n                        ConsistentRead=consistent, ReturnConsumedCapacity=\"INDEXES\")\n        s = TABLE.scan(FilterExpression=Attr(\"status\").eq(\"PREPARING\"), ReturnConsumedCapacity=\"TOTAL\")\n        result = {\"query\": {\"count\": q[\"Count\"], \"scanned\": q[\"ScannedCount\"]},\n                  \"scan\": {\"count\": s[\"Count\"], \"scanned\": s[\"ScannedCount\"], \"capacity\": capacity(s)}}\n    elif action == \"create\":\n        TABLE.put_item(Item=item(ANA, event[\"orderTs\"], event[\"orderId\"], \"PREPARING\", 1500),\n                       ConditionExpression=\"attribute_not_exists(orderTs)\")\n        result = {\"created\": event[\"orderId\"]}\n    else:\n        raise ValueError(f\"Unknown action: {action}\")\n    print(json.dumps(result, default=str))\n    return json.loads(json.dumps(result, default=str))\n"
+          }
+        },
+        {
+          "text": "In the **Test** tab, create an event named `seed` with this JSON and choose **Test**.",
+          "code": { "language": "json", "title": "seed", "content": "{\n  \"action\": \"seed\"\n}" }
+        },
+        {
+          "text": "Open **DynamoDB** → **Explore items** → `lab-dynamodb-orders` and choose **Run** (a scan)."
+        }
+      ],
+      "verify": "The test returns `{\"written\": 6}`; **Explore items** lists 6 orders for `c-ana`, `c-ben` and `c-cleo`, and `o-3001` has an `expiresAt` number."
+    },
+    {
+      "id": "query-scan",
+      "title": "Query vs Scan, and both indexes",
+      "goal": "Query one customer's June orders, find their biggest order with the LSI, and compare a GSI query with a scan for the kitchen.",
+      "why": "A **Query** reads only the items under one partition key (and sort-key range). A **Scan** reads the whole table and filters afterwards: you pay for everything it read, not what it returned. On a big table that's the difference between milliseconds and minutes.",
+      "steps": [
+        {
+          "text": "Create and run a test event `june` with `{\"action\": \"june\"}`.",
+          "code": { "language": "json", "title": "june", "content": "{\n  \"action\": \"june\"\n}" }
+        },
+        {
+          "text": "Create and run `biggest` with `{\"action\": \"biggest\"}`. It queries the LSI in descending `totalCents` order with `Limit` 1.",
+          "code": {
+            "language": "json",
+            "title": "biggest",
+            "content": "{\n  \"action\": \"biggest\"\n}"
+          }
+        },
+        {
+          "text": "Create and run `kitchen` with `{\"action\": \"kitchen\"}`. It finds `PREPARING` orders twice: a GSI query and a table scan with a filter.",
+          "code": {
+            "language": "json",
+            "title": "kitchen",
+            "content": "{\n  \"action\": \"kitchen\"\n}"
+          }
+        },
+        {
+          "text": "In **DynamoDB** → **Explore items**, choose **Query**, select the index `lab-dynamodb-by-status`, enter `PREPARING` as the partition key and choose **Run**: the same two orders, without code."
+        }
+      ],
+      "verify": "`june` returns `o-1002` and `o-1003` (not May's `o-1001`); `biggest` returns `o-1002`; `kitchen` shows the query and the scan both found 2 orders, but the scan's `scanned` is 6: it read every item."
+    },
+    {
+      "id": "consistency",
+      "title": "Eventually vs strongly consistent reads",
+      "goal": "Read the same item both ways and compare the capacity consumed.",
+      "why": "Writes go to three copies in three AZs. An **eventually consistent** read (the default) may come from a copy a moment behind and costs half: 0.5 read unit per 4 KB. A **strongly consistent** read returns the latest committed write and costs 1 unit. Strong reads are possible on the table and LSIs, not on GSIs or streams.",
+      "steps": [
+        {
+          "text": "Create and run `reads` with `{\"action\": \"reads\"}`.",
+          "code": {
+            "language": "json",
+            "title": "reads",
+            "content": "{\n  \"action\": \"reads\"\n}"
+          }
+        }
+      ],
+      "verify": "The result is `{\"eventual\": 0.5, \"strong\": 1.0}`: the strong read consumed twice as much."
+    },
+    {
+      "id": "ttl-and-stream",
+      "title": "Turn on TTL and stream changes to Lambda",
+      "goal": "Enable TTL on `expiresAt`, preview expiring items, enable the stream and log every change.",
+      "why": "**TTL** deletes items whose epoch-seconds attribute is in the past, for free, usually within a few days; reads can still return them until then, so filter on `expiresAt` if it matters. **Streams** keep every item change for 24 hours in order per item; Lambda polls them in batches. TTL deletions appear in the stream with the user identity `dynamodb.amazonaws.com`.",
+      "steps": [
+        {
+          "text": "Open the table → **Additional settings** → **Time to Live (TTL)** → **Turn on**. Enter **TTL attribute name** `expiresAt`. Under **Preview**, choose **Run preview**: `o-3001` is listed as an item that would be deleted. Choose **Turn on TTL**."
+        },
+        {
+          "text": "Open the table → **Exports and streams** → **DynamoDB stream details** → **Turn on**, choose **New and old images** and **Turn on stream**."
+        },
+        {
+          "text": "Create a role in **IAM** for **Lambda** named `lab-dynamodb-stream-role` with the AWS managed policy `AWSLambdaDynamoDBExecutionRole` (stream read and logs)."
+        },
+        {
+          "text": "Create a Lambda function `lab-dynamodb-stream-logger` (Python 3.14 or newest, arm64, existing role `lab-dynamodb-stream-role`), replace the code with this and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\n\n\ndef lambda_handler(event, context):\n    for record in event[\"Records\"]:\n        change = record[\"dynamodb\"]\n        print(json.dumps({\n            \"event\": record[\"eventName\"],\n            \"keys\": change[\"Keys\"],\n            \"old_status\": change.get(\"OldImage\", {}).get(\"status\"),\n            \"new_status\": change.get(\"NewImage\", {}).get(\"status\"),\n            \"by\": record.get(\"userIdentity\", {}).get(\"principalId\", \"application\"),\n        }))\n    return {\"records\": len(event[\"Records\"])}\n"
+          }
+        },
+        {
+          "text": "Back in the table → **Exports and streams** → **Trigger** → **Create trigger**. Choose **Lambda function** `lab-dynamodb-stream-logger`, **Batch size** `10`, select **Turn on trigger** and choose **Create trigger**."
+        },
+        {
+          "text": "In **Explore items**, open order `o-1003` of `c-ana`, change `status` from `PREPARING` to `ON_THE_WAY` and choose **Save changes**. Then open **Lambda** → `lab-dynamodb-stream-logger` → **Monitor** → **View CloudWatch logs**."
+        }
+      ],
+      "verify": "**Time to Live** shows `On` for `expiresAt`. The logger's log stream has a `MODIFY` record with `old_status` `PREPARING` and `new_status` `ON_THE_WAY` (it can take up to a minute for the trigger to start)."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a strong read on a GSI and a duplicate order",
+      "goal": "Ask the GSI for a strongly consistent read, and create an order that already exists.",
+      "why": "GSIs are updated asynchronously from the table, so they can't offer strong consistency: DynamoDB rejects the request. A **condition expression** makes a write succeed only if the item is in the expected state, which prevents silent overwrites without reading first; a failed condition costs a write but changes nothing.",
+      "steps": [
+        {
+          "text": "Create and run `kitchen-strong`.",
+          "code": {
+            "language": "json",
+            "title": "kitchen-strong",
+            "content": "{\n  \"action\": \"kitchen\",\n  \"consistent\": true\n}"
+          }
+        },
+        {
+          "text": "Create and run `create-new`, then run the same event a second time.",
+          "code": {
+            "language": "json",
+            "title": "create-new",
+            "content": "{\n  \"action\": \"create\",\n  \"orderTs\": \"2026-06-10T08:00:00Z\",\n  \"orderId\": \"o-1004\"\n}"
+          }
+        },
+        {
+          "text": "Open the stream logger's logs again: the new order arrived as an `INSERT`, and the failed second attempt produced no record at all."
+        }
+      ],
+      "verify": "`kitchen-strong` fails with `ValidationException: Consistent reads are not supported on global secondary indexes`. The first `create-new` returns `{\"created\": \"o-1004\"}`; the second fails with `ConditionalCheckFailedException`, and the stream shows a single `INSERT`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The table or functions aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "A test fails with `AccessDeniedException` right after creating the role.",
+      "cause": "The role isn't usable everywhere yet.",
+      "fix": "Wait ~10 seconds and test again."
+    },
+    {
+      "symptom": "Only index queries fail with `AccessDeniedException`.",
+      "cause": "The inline policy lacks the `table/lab-dynamodb-orders/index/*` resource, or the account ID is wrong.",
+      "fix": "Paste the policy again with your account ID in both ARNs."
+    },
+    {
+      "symptom": "Saving the inline policy fails with a JSON or `Malformed policy` error.",
+      "cause": "The pasted JSON was changed while editing.",
+      "fix": "Paste it again and replace only `REPLACE_WITH_ACCOUNT_ID`."
+    },
+    {
+      "symptom": "A query fails with `ValidationException: Query condition missed key schema element`.",
+      "cause": "The table's keys were created with other names or types (for example `orderTs` as Number).",
+      "fix": "Delete the table and create it again with `customerId` (String) and `orderTs` (String), exactly as written."
+    },
+    {
+      "symptom": "The stream logger never logs anything.",
+      "cause": "The trigger isn't enabled, or the role lacks stream permissions.",
+      "fix": "In the function's **Configuration** → **Triggers**, check the DynamoDB trigger is `Enabled`; the role must have `AWSLambdaDynamoDBExecutionRole`."
+    },
+    {
+      "symptom": "`o-3001` is still in the table after turning on TTL.",
+      "cause": "TTL deletes in the background, usually within a few days, not instantly.",
+      "fix": "That's expected. Applications filter out expired items with a condition on `expiresAt`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**DynamoDB** → **Tables**: select `lab-dynamodb-orders`, choose **Delete**, keep **Delete all CloudWatch alarms** selected, type `confirm` and delete. Its indexes, stream and trigger go with it."
+    },
+    {
+      "text": "**Lambda** → **Functions**: delete `lab-dynamodb-orders-api` and `lab-dynamodb-stream-logger`."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete `/aws/lambda/lab-dynamodb-orders-api` and `/aws/lambda/lab-dynamodb-stream-logger`."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete `lab-dynamodb-api-role` and `lab-dynamodb-stream-role`."
+    },
+    {
+      "text": "Search for `lab-dynamodb` in DynamoDB, Lambda, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon DynamoDB (on-demand)",
+      "usage": "A few items, a few dozen reads and writes, 2 indexes",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "DynamoDB Streams",
+      "usage": "A handful of records read by Lambda",
+      "freeTier": true,
+      "cost": "$0.00 — stream reads by Lambda triggers are free"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon CloudWatch Logs",
+      "usage": "A few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "You need to list one customer's orders between two dates. What key design and operation?",
+      "answer": "Partition key `customerId`, sort key the order timestamp, and a Query with a `between` (or `begins_with`) condition on the sort key."
+    },
+    {
+      "question": "You need a new access pattern on an existing table that requires strongly consistent reads. Can you add an LSI?",
+      "answer": "No: LSIs can only be created with the table. A GSI can be added later but doesn't support strongly consistent reads."
+    },
+    {
+      "question": "How many read capacity units does a strongly consistent read of a 9 KB item use, and an eventually consistent one?",
+      "answer": "9 KB rounds up to 3 × 4 KB: 3 units strongly consistent, 1.5 eventually consistent."
+    },
+    {
+      "question": "Two clients update the same item and one overwrites the other's change. How do you prevent that?",
+      "answer": "Optimistic locking with a condition expression, for example on a version number attribute (`version = :expected`)."
+    },
+    {
+      "question": "Read-heavy traffic needs microsecond reads of the same items, with no code changes beyond the client. What do you add?",
+      "answer": "DynamoDB Accelerator (DAX), an in-memory, API-compatible cache in your VPC (eventually consistent reads only)."
+    }
+  ],
+  "extensions": [
+    "Add an attribute `version` and change the `create` action into an `update` that uses `ConditionExpression=\"version = :v\"` for optimistic locking.",
+    "Add a **filter criteria** `{\"eventName\": [\"REMOVE\"]}` to the stream trigger so the logger only sees deletions, including TTL ones.",
+    "Export the table to S3 with **Exports and streams** → **Export to S3** (point-in-time recovery must be on) and query it with Athena."
+  ]
+}

@@ -1,0 +1,410 @@
+{
+  "service": "cli",
+  "title": "AWS CLI and SDKs — Credentials, profiles, pagination and retries from a browser terminal",
+  "level": "intermediate",
+  "durationMinutes": 70,
+  "estimatedCost": "Under $0.01 if you clean up the same day (S3 requests in the free tier; CloudShell is free)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "An order-processing team scripts its daily checks against S3. You'll work the way their scripts do: sign requests with the AWS CLI, page through 25 order files, read them through a read-only profile that assumes a role, see which credentials win in the credential chain, and write a small Python (boto3) script that retries with backoff and pages through results. Everything runs in AWS CloudShell inside the console, so you install nothing.",
+    "learn": [
+      "Find out which identity and which credentials the CLI is using",
+      "See that every request is signed with Signature Version 4",
+      "Follow the credential provider chain: command-line options, environment variables, profiles, container or instance credentials",
+      "Configure a named profile that assumes a role",
+      "Page through results with --max-items, --starting-token and --page-size, and filter with --query",
+      "Configure SDK retries with exponential backoff and use an SDK paginator"
+    ],
+    "services": [
+      { "name": "AWS CLI v2", "role": "The command-line client, preinstalled in CloudShell" },
+      {
+        "name": "AWS SDK for Python (boto3)",
+        "role": "The same API calls from code: retries and paginators"
+      },
+      { "name": "AWS CloudShell", "role": "The terminal in the console, already signed in as you" },
+      { "name": "AWS STS and IAM", "role": "A read-only role that the profile assumes" },
+      { "name": "Amazon S3", "role": "A bucket of 25 order files to list, page through and read" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/cli/architecture.png",
+      "alt": "From the console you open CloudShell; the AWS CLI and a boto3 script send signed, paginated requests to the S3 bucket; a named profile first calls STS AssumeRole for the read-only role, which is denied when it tries to delete."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(browser)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "cloudshell",
+        "label": "AWS CloudShell",
+        "icon": "cloudshell",
+        "diagramIcon": "aws.devtools.Cloudshell",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "cli",
+        "label": "aws CLI v2\n(default + lab-cli-readonly profiles)",
+        "icon": "cli",
+        "diagramIcon": "aws.devtools.CommandLineInterface",
+        "group": ["AWS Cloud — us-east-1", "CloudShell environment"]
+      },
+      {
+        "id": "sdk",
+        "label": "boto3 scripts\n(retries + paginator)",
+        "diagramIcon": "programming.language.Python",
+        "group": ["AWS Cloud — us-east-1", "CloudShell environment"]
+      },
+      {
+        "id": "sts",
+        "label": "AWS STS\nAssumeRole",
+        "icon": "sts",
+        "diagramIcon": "aws.security.IAMAWSSts",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "role",
+        "label": "lab-cli-readonly-role",
+        "icon": "iam",
+        "diagramIcon": "aws.security.IAMRole",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "s3",
+        "label": "lab-cli-<account ID>\norders/ (25 files)",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "cloudshell", "label": "Open from the console" },
+      { "from": "cloudshell", "to": "cli", "label": "Run aws commands" },
+      { "from": "cli", "to": "s3", "label": "SigV4-signed, paginated requests" },
+      { "from": "cli", "to": "sts", "label": "AssumeRole (--profile lab-cli-readonly)" },
+      { "from": "sts", "to": "role", "label": "Temporary credentials" },
+      { "from": "sdk", "to": "s3", "label": "Paginator: 3 pages" },
+      {
+        "from": "s3",
+        "to": "cli",
+        "label": "AccessDenied on delete (read-only)",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (not the root user).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. CloudShell opens in the selected region and the CLI uses it as the default region.",
+    "This lab is about the CLI, so unlike other labs you'll type commands, but only in **AWS CloudShell**, the terminal built into the console. Nothing is installed on your computer.",
+    "Every resource in this lab is named `lab-cli` or starts with `lab-cli-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "who-am-i",
+      "title": "Open CloudShell and ask who you are",
+      "goal": "Open CloudShell and find the identity, region and credentials source the CLI is using.",
+      "why": "Before running anything that changes resources, check who the CLI thinks you are. `sts get-caller-identity` needs no permissions and always works, which makes it the first command to run when something fails.",
+      "steps": [
+        {
+          "text": "In the console's bottom bar (or top navigation), choose the **CloudShell** icon, a square with `>_`. Wait for the prompt `[cloudshell-user@ip-... ~]$`; the first start takes about a minute."
+        },
+        {
+          "text": "Run these commands one at a time.",
+          "code": {
+            "language": "bash",
+            "title": "Identity and configuration",
+            "content": "aws --version\naws sts get-caller-identity\naws configure list\necho $AWS_REGION"
+          }
+        },
+        {
+          "text": "Read the output: `--version` shows `aws-cli/2.x`; `get-caller-identity` shows your **Account**, **UserId** and **Arn**; `configure list` shows the access key's **Type** as `container-role` and the region `us-east-1`.",
+          "callout": {
+            "kind": "tip",
+            "text": "`container-role` means CloudShell hands the CLI temporary credentials for your console identity through a local endpoint, like an ECS task role. No keys are stored anywhere."
+          }
+        },
+        {
+          "text": "Save your account ID and the bucket name in shell variables, and keep them for later sessions.",
+          "code": {
+            "language": "bash",
+            "title": "Variables",
+            "content": "ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)\nBUCKET=lab-cli-$ACCOUNT_ID\necho \"export ACCOUNT_ID=$ACCOUNT_ID BUCKET=$BUCKET\" >> ~/.bashrc\necho $BUCKET"
+          },
+          "callout": {
+            "kind": "note",
+            "text": "**Bucket name** — printed by the last command, e.g. `lab-cli-111122223333`."
+          }
+        }
+      ],
+      "verify": "`aws sts get-caller-identity` prints JSON with your 12-digit account and your user or role ARN, and `echo $BUCKET` prints `lab-cli-` followed by your account ID."
+    },
+    {
+      "id": "signed-requests",
+      "title": "Create the bucket and watch a request get signed",
+      "goal": "Create the bucket and 25 order files, and see the Signature Version 4 steps in debug output.",
+      "why": "Every AWS API call is an HTTPS request signed with Signature Version 4 (SigV4): the client hashes the request and signs it with a key derived from your secret key, date, region and service. That's why a wrong clock or wrong region gives signature errors, and why the CLI and SDKs never send your secret key.",
+      "steps": [
+        {
+          "text": "Create the bucket and upload 25 small files.",
+          "code": {
+            "language": "bash",
+            "title": "Bucket and orders",
+            "content": "aws s3 mb s3://$BUCKET\nmkdir -p ~/orders && cd ~/orders\nfor i in $(seq -w 1 25); do echo \"order $i: 2 items\" > order-$i.txt; done\naws s3 cp ~/orders s3://$BUCKET/orders/ --recursive\ncd ~"
+          }
+        },
+        {
+          "text": "List the files with the high-level `s3` command, then look at how one request is signed.",
+          "code": {
+            "language": "bash",
+            "title": "Debug a request",
+            "content": "aws s3 ls s3://$BUCKET/orders/ | head -3\naws s3api list-buckets --debug 2>&1 | grep -E \"Calculating signature|CanonicalRequest|StringToSign|Sending http request\" | head -5"
+          }
+        },
+        {
+          "text": "In the debug lines, find `Calculating signature using v4 auth`, the `CanonicalRequest` (method, path, headers), the `StringToSign` with `AWS4-HMAC-SHA256`, the date and `us-east-1/s3/aws4_request`, then `Sending http request` with an `Authorization` header."
+        }
+      ],
+      "verify": "`aws s3 ls` lists `order-01.txt` … `order-25.txt` (25 files), and the debug output shows the SigV4 lines with `AWS4-HMAC-SHA256`."
+    },
+    {
+      "id": "pagination",
+      "title": "Page through results and filter them",
+      "goal": "Read the 25 keys in pages with --max-items and --starting-token, change the API page size, and shape the output with --query.",
+      "why": "List APIs return results in pages. The CLI follows the pages for you by default. `--max-items` limits what's printed and gives a `NextToken` to continue; `--page-size` only changes how many items each API call fetches (more, smaller calls help avoid timeouts) but still returns everything. `--query` is a JMESPath filter applied on the client.",
+      "steps": [
+        {
+          "text": "Get the first 10 keys, with the token for the rest.",
+          "code": {
+            "language": "bash",
+            "title": "First 10",
+            "content": "aws s3api list-objects-v2 --bucket $BUCKET --prefix orders/ --max-items 10 --query \"{Keys: Contents[].Key, NextToken: NextToken}\""
+          },
+          "callout": {
+            "kind": "note",
+            "text": "**NextToken** — the long string in the output. Copy it without the quotes."
+          }
+        },
+        {
+          "text": "Continue from the token. Replace `REPLACE_WITH_NEXT_TOKEN` with your **NextToken**.",
+          "code": {
+            "language": "bash",
+            "title": "Next 10",
+            "content": "aws s3api list-objects-v2 --bucket $BUCKET --prefix orders/ --max-items 10 --starting-token REPLACE_WITH_NEXT_TOKEN --query \"Contents[].Key\""
+          }
+        },
+        {
+          "text": "Count the API calls with a page size of 5, compared to `--no-paginate`, which makes one call and returns only that first page.",
+          "code": {
+            "language": "bash",
+            "title": "Page size",
+            "content": "aws s3api list-objects-v2 --bucket $BUCKET --prefix orders/ --page-size 5 --debug 2>&1 | grep -c \"Making request for OperationModel\"\naws s3api list-objects-v2 --bucket $BUCKET --prefix orders/ --page-size 5 --query \"length(Contents)\"\naws s3api list-objects-v2 --bucket $BUCKET --prefix orders/ --max-keys 5 --no-paginate --query \"length(Contents)\""
+          }
+        },
+        {
+          "text": "Shape the output: a table of keys and sizes, then plain text you could feed to another command.",
+          "code": {
+            "language": "bash",
+            "title": "--query and --output",
+            "content": "aws s3api list-objects-v2 --bucket $BUCKET --prefix orders/order-0 --query \"Contents[].{Key: Key, Bytes: Size}\" --output table\naws s3api list-objects-v2 --bucket $BUCKET --prefix orders/ --query \"Contents[?Size > \\`0\\`].Key\" --output text | wc -w"
+          }
+        }
+      ],
+      "verify": "The first command prints 10 keys and a `NextToken`; the second prints `order-11.txt` to `order-20.txt`; with `--page-size 5` the CLI made 5 or 6 calls and still returned 25 items, while `--no-paginate` returned 5; the last command prints `25`."
+    },
+    {
+      "id": "profile",
+      "title": "Add a read-only profile that assumes a role",
+      "goal": "Create `lab-cli-readonly-role` in the console and a CLI profile `lab-cli-readonly` that assumes it.",
+      "why": "Named profiles live in `~/.aws/config` and `~/.aws/credentials`. A profile with `role_arn` makes the CLI call `sts:AssumeRole` for you and cache the temporary credentials; `credential_source` says which credentials to start from (here CloudShell's container credentials, on EC2 it would be `Ec2InstanceMetadata`).",
+      "steps": [
+        {
+          "text": "In the console (keep CloudShell open), open **IAM** → **Roles** → **Create role**. Choose **Trusted entity type** `AWS account`, select **This account** and choose **Next**."
+        },
+        {
+          "text": "Search for `AmazonS3ReadOnlyAccess`, select it and choose **Next**. Enter **Role name** `lab-cli-readonly-role` and choose **Create role**.",
+          "callout": {
+            "kind": "warning",
+            "text": "A new role can take ~10 seconds to be usable. If the next command fails with AccessDenied, wait and run it again."
+          }
+        },
+        {
+          "text": "Back in CloudShell, add the profile.",
+          "code": {
+            "language": "bash",
+            "title": "~/.aws/config",
+            "content": "mkdir -p ~/.aws\ncat >> ~/.aws/config <<EOF\n[profile lab-cli-readonly]\nrole_arn = arn:aws:iam::$ACCOUNT_ID:role/lab-cli-readonly-role\nrole_session_name = lab-cli-session\ncredential_source = EcsContainer\nregion = us-east-1\noutput = json\nEOF\ncat ~/.aws/config"
+          }
+        },
+        {
+          "text": "Use the profile with the `--profile` option, then with the `AWS_PROFILE` environment variable.",
+          "code": {
+            "language": "bash",
+            "title": "Use the profile",
+            "content": "aws sts get-caller-identity --profile lab-cli-readonly\nAWS_PROFILE=lab-cli-readonly aws s3 ls s3://$BUCKET/orders/ | wc -l"
+          }
+        }
+      ],
+      "verify": "With the profile, `get-caller-identity` shows `\"Arn\": \"arn:aws:sts::ACCOUNT_ID:assumed-role/lab-cli-readonly-role/lab-cli-session\"`, and the listing counts `25`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: bad environment keys and a read-only delete",
+      "goal": "See environment variables override CloudShell's credentials, and the read-only role refuse a delete.",
+      "why": "The CLI and SDKs look for credentials in a fixed order and stop at the first they find: options on the command, environment variables (`AWS_ACCESS_KEY_ID`…), the profile in `~/.aws`, then container or instance credentials. Leftover environment variables are a classic cause of \"it works in one terminal but not the other\".",
+      "steps": [
+        {
+          "text": "Set AWS's documented example keys, which are not valid, as environment variables, and try again.",
+          "code": {
+            "language": "bash",
+            "title": "Bad environment credentials",
+            "content": "export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nexport AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\naws configure list\naws sts get-caller-identity"
+          }
+        },
+        {
+          "text": "`configure list` now shows the access key **Type** `env`, and the call fails with `InvalidClientTokenId`: the environment variables won over CloudShell's container credentials."
+        },
+        {
+          "text": "Remove them and confirm you're back to normal.",
+          "code": {
+            "language": "bash",
+            "title": "Fix",
+            "content": "unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY\naws sts get-caller-identity --query Arn"
+          }
+        },
+        {
+          "text": "Now try to delete a file with the read-only profile, then with your own credentials.",
+          "code": {
+            "language": "bash",
+            "title": "Delete with each identity",
+            "content": "aws s3 rm s3://$BUCKET/orders/order-25.txt --profile lab-cli-readonly\naws s3 rm s3://$BUCKET/orders/order-25.txt"
+          }
+        }
+      ],
+      "verify": "The bad keys give `An error occurred (InvalidClientTokenId)`; after `unset` your ARN is back. The read-only delete fails with `delete failed ... AccessDenied`, and the second `rm` prints `delete: s3://.../order-25.txt`."
+    },
+    {
+      "id": "sdk-retries",
+      "title": "Retries with backoff and a paginator in boto3",
+      "goal": "Run two short Python scripts: one that retries a failing call with exponential backoff, one that pages with an SDK paginator.",
+      "why": "SDKs retry throttling, 5xx and connection errors automatically with exponential backoff and jitter. The **standard** retry mode makes 3 attempts by default; **adaptive** also slows down on throttling. Paginators do for code what the CLI does for you: follow `NextContinuationToken` until the last page.",
+      "steps": [
+        {
+          "text": "Create and run a script that calls an endpoint nothing listens on, so every attempt fails.",
+          "code": {
+            "language": "bash",
+            "title": "retry_demo.py",
+            "content": "cat > ~/retry_demo.py <<'EOF'\nimport time\n\nimport boto3\nfrom botocore.config import Config\nfrom botocore.exceptions import EndpointConnectionError\n\nattempts = []\nconfig = Config(retries={\"mode\": \"standard\", \"total_max_attempts\": 4}, connect_timeout=1)\ns3 = boto3.client(\"s3\", endpoint_url=\"http://127.0.0.1:9\", config=config)\ns3.meta.events.register(\"before-send\", lambda **kwargs: attempts.append(time.monotonic()))\n\ntry:\n    s3.list_buckets()\nexcept EndpointConnectionError as error:\n    print(\"Gave up:\", error)\n\nwaits = [round(b - a, 2) for a, b in zip(attempts, attempts[1:])]\nprint(\"attempts:\", len(attempts), \"waits in seconds:\", waits)\nEOF\npython3 ~/retry_demo.py"
+          }
+        },
+        {
+          "text": "Create and run a paginator script that reads the orders 10 at a time.",
+          "code": {
+            "language": "bash",
+            "title": "paginate_demo.py",
+            "content": "cat > ~/paginate_demo.py <<'EOF'\nimport os\n\nimport boto3\n\ns3 = boto3.client(\"s3\")\npaginator = s3.get_paginator(\"list_objects_v2\")\npages = paginator.paginate(\n    Bucket=os.environ[\"BUCKET\"], Prefix=\"orders/\", PaginationConfig={\"PageSize\": 10}\n)\nfor number, page in enumerate(pages, start=1):\n    print(f\"page {number}: {page['KeyCount']} keys, truncated={page['IsTruncated']}\")\nEOF\npython3 ~/paginate_demo.py"
+          }
+        }
+      ],
+      "verify": "`retry_demo.py` prints `Gave up: Could not connect to the endpoint URL` and `attempts: 4` with waits that are random but tend to grow. `paginate_demo.py` prints 3 pages: 10, 10 and 4 keys (you deleted `order-25.txt`), the last with `truncated=False`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Commands can't find the bucket, or `aws configure list` shows another region.",
+      "cause": "CloudShell was opened in another region; it uses the console's region as the default.",
+      "fix": "Select **US East (N. Virginia)**, open CloudShell again, or add `--region us-east-1` to the command."
+    },
+    {
+      "symptom": "`--profile lab-cli-readonly` fails with `AccessDenied` on `AssumeRole` right after creating the role.",
+      "cause": "The new role isn't usable everywhere yet.",
+      "fix": "Wait ~10 seconds and run the command again."
+    },
+    {
+      "symptom": "`An error occurred (AccessDenied)` on any command.",
+      "cause": "Your console identity lacks the permission, or a leftover profile or environment variable is in use.",
+      "fix": "Run `aws sts get-caller-identity` and `aws configure list` to see which identity and credentials are active; `unset AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY`."
+    },
+    {
+      "symptom": "`$BUCKET` is empty after CloudShell restarted.",
+      "cause": "Shell variables don't survive a new session; only the home folder does.",
+      "fix": "Run `source ~/.bashrc` (the first task saved them there)."
+    },
+    {
+      "symptom": "`Unable to parse config file` or `The config profile (lab-cli-readonly) could not be found`.",
+      "cause": "The profile block in `~/.aws/config` is broken or was added twice.",
+      "fix": "Open it with `nano ~/.aws/config`, keep one `[profile lab-cli-readonly]` block with each setting on its own line, and save."
+    },
+    {
+      "symptom": "`python3 ~/retry_demo.py` fails with `No module named boto3`.",
+      "cause": "The CloudShell image you got doesn't include boto3 for that Python.",
+      "fix": "Run `pip3 install --user boto3` and run the script again."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "In CloudShell, delete the bucket with all its objects.",
+      "code": {
+        "language": "bash",
+        "title": "Delete the bucket",
+        "content": "aws s3 rb s3://$BUCKET --force"
+      }
+    },
+    {
+      "text": "Remove the files, the profile and the saved variables. Only delete `~/.aws/config` entirely if `cat ~/.aws/config` shows nothing but the lab profile; otherwise remove the `[profile lab-cli-readonly]` block with `nano`.",
+      "code": {
+        "language": "bash",
+        "title": "Clean the home folder",
+        "content": "rm -rf ~/orders ~/retry_demo.py ~/paginate_demo.py\nrm ~/.aws/config\nsed -i '/BUCKET=lab-cli-/d' ~/.bashrc"
+      }
+    },
+    {
+      "text": "In the console, **IAM** → **Roles**: select `lab-cli-readonly-role`, choose **Delete**, type the role name and confirm."
+    },
+    { "text": "Search for `lab-cli` in S3 and IAM roles to confirm nothing is left." }
+  ],
+  "cost": [
+    {
+      "service": "AWS CloudShell",
+      "usage": "About an hour of shell time",
+      "freeTier": true,
+      "cost": "$0.00 — CloudShell is free"
+    },
+    {
+      "service": "Amazon S3",
+      "usage": "25 tiny objects, a few hundred requests",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "AWS IAM and AWS STS",
+      "usage": "1 role, a few AssumeRole calls",
+      "freeTier": true,
+      "cost": "$0.00 — no charge"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "`AWS_ACCESS_KEY_ID` is set in your shell, and you also have a `default` profile in `~/.aws/credentials`. Which one does `aws s3 ls` use?",
+      "answer": "The environment variables: they come before the shared credentials and config files in the credential chain."
+    },
+    {
+      "question": "What's the difference between `--max-items` and `--page-size`?",
+      "answer": "`--max-items` limits the total items printed and returns a `NextToken` to continue; `--page-size` only sets how many items each underlying API call fetches, and the CLI still returns all items."
+    },
+    {
+      "question": "Which code on EC2 or Lambda should hold long-term access keys?",
+      "answer": "None. Use an instance profile or execution role: the SDK finds the temporary credentials automatically through the credential chain."
+    },
+    {
+      "question": "Your code gets `ThrottlingException` under load. What should it do?",
+      "answer": "Retry with exponential backoff and jitter (the SDK's standard or adaptive retry mode does this), and raise the limit or spread the load if it persists."
+    },
+    {
+      "question": "A request fails with `SignatureDoesNotMatch` or `RequestTimeTooSkewed`. Name two likely causes.",
+      "answer": "A wrong secret access key, or a clock more than 5 minutes off; also a request signed for one region and sent to another."
+    }
+  ],
+  "extensions": [
+    "Add `retry_mode = adaptive` and `max_attempts = 6` to the `lab-cli-readonly` profile and confirm with `aws configure list --profile lab-cli-readonly` and `--debug`.",
+    "Rewrite `paginate_demo.py` to filter with the paginator's `search()` method, which takes the same JMESPath expressions as `--query`.",
+    "Install the AWS CLI on your own computer and set up `aws configure sso` with IAM Identity Center, so you never store long-term keys."
+  ]
+}

@@ -13,9 +13,10 @@ Usage (from the repo root; standard library only)::
 A service is matched by its ``name`` in the roadmap JSON (``"AWS Step Functions"``), compared
 without the vendor prefix, punctuation or a trailing "(Amazon X)". Names the deck spells
 differently go in ``frontend/src/features/roadmaps/data/icon-labels.json`` as
-``{"<icon>": "<label in the deck>"}``, or ``null`` for a service the deck has no icon for (it keeps
-its lettered tile). ``--list`` prints the deck's labels (those containing TEXT) to find the right
-one. Service icons are preferred over the smaller resource icons with the same label.
+``{"<icon>": "<label in the deck>"}``, or ``null`` for a service the deck has no icon for (the script
+skips it: it keeps a hand-added ``<icon>.svg``, such as ``sam.svg``, or else its lettered tile).
+``--list`` prints the deck's labels (those containing TEXT) to find the right one.
+Service icons are preferred over the smaller resource icons with the same label.
 """
 
 from __future__ import annotations

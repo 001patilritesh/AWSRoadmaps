@@ -1,0 +1,365 @@
+{
+  "service": "elasticache",
+  "title": "Amazon ElastiCache — A serverless Valkey cache in front of DynamoDB",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.05 if you clean up the same day (serverless cache at its minimum size)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A coffee chain's menu API reads product prices from DynamoDB thousands of times a minute, although prices change once a week. You'll put an ElastiCache Serverless (Valkey) cache in front of the table: a Lambda function in the VPC reads through the cache (lazy loading), updates the table and the cache together (write-through), and lets entries expire with a TTL. Then you'll change a price behind the cache's back and watch stale data until the TTL saves you.",
+    "learn": [
+      "Choose between Valkey/Redis OSS and Memcached, and between serverless and node-based caches",
+      "Create a serverless Valkey cache in a VPC with a security group",
+      "Reach the cache from a Lambda function in the VPC, and DynamoDB through a gateway endpoint",
+      "Implement lazy loading (cache-aside) and measure hits and misses",
+      "Implement write-through and set TTLs",
+      "See how stale data happens and how TTL limits it"
+    ],
+    "services": [
+      { "name": "Amazon ElastiCache Serverless (Valkey)", "role": "The in-memory cache" },
+      { "name": "Amazon DynamoDB", "role": "The products table, the source of truth" },
+      { "name": "AWS Lambda", "role": "The menu API, running inside the default VPC" },
+      { "name": "Amazon VPC", "role": "Security groups and a gateway endpoint for DynamoDB" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/elasticache/architecture.png",
+      "alt": "You invoke the menu function inside the default VPC; it reads the Valkey cache first, and on a miss reads DynamoDB through a gateway endpoint and stores the result with a TTL; a price changed directly in DynamoDB stays stale in the cache until the TTL expires."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(Lambda test events)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "fn",
+        "label": "lab-elasticache-menu\n(lab-elasticache-fn-sg)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "cache",
+        "label": "lab-elasticache-cache\n(Valkey serverless, TLS 6379)",
+        "icon": "elasticache",
+        "diagramIcon": "aws.database.ElasticacheForRedis",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "endpoint",
+        "label": "lab-elasticache-ddb-endpoint\n(gateway)",
+        "icon": "vpc",
+        "diagramIcon": "aws.network.Endpoint",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "table",
+        "label": "lab-elasticache-products",
+        "icon": "dynamodb",
+        "diagramIcon": "aws.database.DynamodbTable",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "fn", "label": "Test event" },
+      { "from": "fn", "to": "cache", "label": "GET (hit) / SET EX 60" },
+      { "from": "fn", "to": "endpoint", "label": "On a miss" },
+      { "from": "endpoint", "to": "table", "label": "GetItem / UpdateItem" },
+      { "from": "cache", "to": "fn", "label": "Stale price until TTL", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to ElastiCache, DynamoDB, Lambda, EC2/VPC and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "The account's **default VPC** in us-east-1, with its default subnets.",
+    "Every resource in this lab is named `lab-elasticache` or starts with `lab-elasticache-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "A serverless cache is billed per GB-hour of data (minimum 100 MB) and per request. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "network",
+      "title": "Prepare the network",
+      "goal": "Create a security group for the function, one for the cache that trusts it, and a DynamoDB gateway endpoint.",
+      "why": "ElastiCache lives only inside a VPC, so the function must run in the same VPC. A function in a VPC has no internet access by default; a **gateway endpoint** gives it a free, private route to DynamoDB without a NAT gateway.",
+      "steps": [
+        {
+          "text": "Open **EC2** → **Security Groups** → **Create security group**: **Name** `lab-elasticache-fn-sg`, **Description** `Lab menu function`, the default **VPC**, no inbound rules. Choose **Create security group**."
+        },
+        {
+          "text": "Create a second group. For the source, type `lab-elasticache-fn-sg` and pick it.",
+          "fields": [
+            { "field": "Security group name", "value": "lab-elasticache-cache-sg" },
+            { "field": "Description", "value": "Valkey from the lab function" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Inbound rule — Type", "value": "Custom TCP" },
+            { "field": "Inbound rule — Port range", "value": "6379-6380" },
+            { "field": "Inbound rule — Source", "value": "Custom → lab-elasticache-fn-sg" }
+          ]
+        },
+        {
+          "text": "Open **VPC** → **Endpoints** → **Create endpoint** and enter these values, then **Create endpoint**.",
+          "fields": [
+            { "field": "Name tag", "value": "lab-elasticache-ddb-endpoint" },
+            { "field": "Type", "value": "AWS services" },
+            { "field": "Services", "value": "com.amazonaws.us-east-1.dynamodb (Type Gateway)" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Route tables", "value": "The default VPC's main route table" },
+            { "field": "Policy", "value": "Full access" }
+          ]
+        }
+      ],
+      "verify": "`lab-elasticache-cache-sg` allows TCP 6379-6380 from `lab-elasticache-fn-sg`. The endpoint is `Available`, and the main route table has a route with destination `pl-…` (DynamoDB) and target `vpce-…`."
+    },
+    {
+      "id": "create-cache",
+      "title": "Create the serverless Valkey cache",
+      "goal": "Create `lab-elasticache-cache` in the default VPC with `lab-elasticache-cache-sg`.",
+      "why": "**Valkey** (the open-source continuation of Redis OSS) and **Redis OSS** offer data structures, replication, persistence, pub/sub and sorted sets; **Memcached** is a simple multithreaded key-value cache with no replication or persistence. **Serverless** scales automatically and is always encrypted in transit (TLS); node-based clusters let you pick node types and shards.",
+      "steps": [
+        { "text": "Open **ElastiCache** → **Caches** (or **Valkey caches**) → **Create cache**." },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            { "field": "Engine", "value": "Valkey" },
+            { "field": "Deployment option", "value": "Serverless" },
+            { "field": "Creation method", "value": "New cache" },
+            { "field": "Name", "value": "lab-elasticache-cache" },
+            { "field": "Default settings", "value": "Customize default settings" }
+          ]
+        },
+        {
+          "text": "Under **Connectivity**, choose the default **VPC**, keep its default subnets, and in **Security groups** remove `default` and choose `lab-elasticache-cache-sg`. Leave all other settings as default and choose **Create**."
+        },
+        {
+          "text": "Wait for **Status** `Available` (about 5 minutes) and open the cache.",
+          "callout": {
+            "kind": "note",
+            "text": "**Cache endpoint** — the host name without `:6379`, e.g. `lab-elasticache-cache-abc123.serverless.use1.cache.amazonaws.com`."
+          }
+        }
+      ],
+      "verify": "`lab-elasticache-cache` is `Available` with **Engine** `Valkey`, **Encryption in transit** `Enabled`, and the endpoint on port `6379`."
+    },
+    {
+      "id": "table-and-role",
+      "title": "Create the products table and the function's role",
+      "goal": "Create `lab-elasticache-products` and `lab-elasticache-fn-role`.",
+      "why": "A function in a VPC needs permission to create network interfaces there (`AWSLambdaVPCAccessExecutionRole`, which also covers logs) plus access to its data.",
+      "steps": [
+        {
+          "text": "Open **DynamoDB** → **Create table**: **Table name** `lab-elasticache-products`, **Partition key** `productId` (String), **Table settings** `Default settings`. Choose **Create table**."
+        },
+        {
+          "text": "Open **IAM** → **Roles** → **Create role** → **AWS service** → **Lambda** → **Next**, select `AWSLambdaVPCAccessExecutionRole`, choose **Next**, name it `lab-elasticache-fn-role` and choose **Create role**."
+        },
+        {
+          "text": "Open the role → **Add permissions** → **Create inline policy** → **JSON**, paste this policy, replace `REPLACE_WITH_ACCOUNT_ID` with your 12-digit account ID and save it as `lab-elasticache-products-access`.",
+          "code": {
+            "language": "json",
+            "title": "lab-elasticache-products-access",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ProductsTable\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"dynamodb:GetItem\", \"dynamodb:PutItem\", \"dynamodb:UpdateItem\"],\n      \"Resource\": \"arn:aws:dynamodb:us-east-1:REPLACE_WITH_ACCOUNT_ID:table/lab-elasticache-products\"\n    }\n  ]\n}"
+          },
+          "callout": { "kind": "warning", "text": "A new role can take ~10 seconds to be usable." }
+        }
+      ],
+      "verify": "The table is `Active`; the role lists `AWSLambdaVPCAccessExecutionRole` and `lab-elasticache-products-access`."
+    },
+    {
+      "id": "function",
+      "title": "Create the menu function in the VPC",
+      "goal": "Create `lab-elasticache-menu`, attached to the default VPC, with lazy loading and write-through, and seed three products.",
+      "why": "**Lazy loading** (cache-aside): read the cache; on a miss read the database and store the result. Only requested data is cached, but the first read is slow and data can go stale. **Write-through**: every write updates the database and the cache, so the cache is fresh, but it holds data nobody may read. A **TTL** on every key bounds staleness and memory. Lambda has no Redis library built in, so the code includes a 30-line client for the Valkey protocol.",
+      "steps": [
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch** and enter these values. Under **Additional configurations**, select **Enable VPC** and set the network values. Choose **Create function**.",
+          "fields": [
+            { "field": "Function name", "value": "lab-elasticache-menu" },
+            { "field": "Runtime", "value": "Python 3.14 (or the newest Python 3 listed)" },
+            { "field": "Architecture", "value": "arm64" },
+            {
+              "field": "Execution role",
+              "value": "Use an existing role → lab-elasticache-fn-role"
+            },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Subnets", "value": "The default subnets in us-east-1a and us-east-1b" },
+            { "field": "Security groups", "value": "lab-elasticache-fn-sg" }
+          ]
+        },
+        {
+          "text": "Choose **Configuration** → **General configuration** → **Edit**, set **Timeout** to `10` seconds and **Save**. Then **Environment variables** → **Edit** → add **Key** `CACHE_HOST` with **Value** your **Cache endpoint**, and **Save**."
+        },
+        {
+          "text": "Replace `lambda_function.py` with this code and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\nimport os\nimport socket\nimport ssl\nimport time\n\nimport boto3\n\nTABLE = boto3.resource(\"dynamodb\").Table(\"lab-elasticache-products\")\nTTL_SECONDS = 60\nPRODUCTS = [(\"p-espresso\", \"Espresso\", 250), (\"p-croissant\", \"Croissant\", 320), (\"p-bagel\", \"Bagel\", 280)]\n\n\nclass Valkey:\n    \"\"\"Minimal Valkey/Redis client: the RESP protocol over TLS, enough for GET, SET, TTL.\"\"\"\n\n    def __init__(self, host, port=6379):\n        raw = socket.create_connection((host, port), timeout=3)\n        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host)\n        self.reader = self.sock.makefile(\"rb\")\n\n    def call(self, *args):\n        parts = [f\"*{len(args)}\\r\\n\".encode()]\n        for arg in args:\n            data = str(arg).encode()\n            parts.append(b\"$%d\\r\\n%s\\r\\n\" % (len(data), data))\n        self.sock.sendall(b\"\".join(parts))\n        return self.reply()\n\n    def reply(self):\n        line = self.reader.readline().rstrip(b\"\\r\\n\")\n        kind, rest = line[:1], line[1:].decode()\n        if kind == b\"+\":\n            return rest\n        if kind == b\"-\":\n            raise RuntimeError(rest)\n        if kind == b\":\":\n            return int(rest)\n        if kind == b\"$\":\n            return None if rest == \"-1\" else self.reader.read(int(rest) + 2)[:-2].decode()\n        if kind == b\"*\":\n            return [self.reply() for _ in range(int(rest))]\n        raise RuntimeError(f\"Unexpected reply: {line!r}\")\n\n\n_conn = None\n\n\ndef valkey(*args):\n    \"\"\"Reuse one connection across invocations; reconnect once if it was closed.\"\"\"\n    global _conn\n    for attempt in (1, 2):\n        try:\n            if _conn is None:\n                _conn = Valkey(os.environ[\"CACHE_HOST\"])\n            return _conn.call(*args)\n        except OSError:\n            _conn = None\n            if attempt == 2:\n                raise\n\n\ndef as_product(item):\n    return {\"id\": item[\"productId\"], \"name\": item[\"name\"], \"priceCents\": int(item[\"priceCents\"])}\n\n\ndef get_product(product_id):\n    \"\"\"Lazy loading: cache first, the table on a miss, then store with a TTL.\"\"\"\n    cached = valkey(\"GET\", f\"product:{product_id}\")\n    if cached is not None:\n        return json.loads(cached), \"hit\"\n    product = as_product(TABLE.get_item(Key={\"productId\": product_id})[\"Item\"])\n    valkey(\"SET\", f\"product:{product_id}\", json.dumps(product), \"EX\", TTL_SECONDS)\n    return product, \"miss\"\n\n\ndef set_price(product_id, cents):\n    \"\"\"Write-through: update the table, then the cache, in the same request.\"\"\"\n    item = TABLE.update_item(Key={\"productId\": product_id}, UpdateExpression=\"SET priceCents = :p\",\n                             ExpressionAttributeValues={\":p\": cents}, ReturnValues=\"ALL_NEW\")[\"Attributes\"]\n    valkey(\"SET\", f\"product:{product_id}\", json.dumps(as_product(item)), \"EX\", TTL_SECONDS)\n    return as_product(item)\n\n\ndef lambda_handler(event, context):\n    start = time.perf_counter()\n    action = event[\"action\"]\n    if action == \"seed\":\n        for product_id, name, cents in PRODUCTS:\n            TABLE.put_item(Item={\"productId\": product_id, \"name\": name, \"priceCents\": cents})\n        result = {\"seeded\": len(PRODUCTS)}\n    elif action == \"get\":\n        product, source = get_product(event[\"id\"])\n        result = {\"product\": product, \"cache\": source, \"ttl\": valkey(\"TTL\", f\"product:{event['id']}\")}\n    elif action == \"set-price\":\n        result = {\"product\": set_price(event[\"id\"], int(event[\"priceCents\"])), \"cache\": \"written through\"}\n    else:\n        raise ValueError(f\"Unknown action: {action}\")\n    result[\"ms\"] = round((time.perf_counter() - start) * 1000, 1)\n    print(json.dumps(result))\n    return result\n"
+          }
+        },
+        {
+          "text": "In the **Test** tab, create and run the event `seed`.",
+          "code": { "language": "json", "title": "seed", "content": "{\n  \"action\": \"seed\"\n}" }
+        }
+      ],
+      "verify": "The test returns `{\"seeded\": 3, \"ms\": …}`. **DynamoDB** → **Explore items** → `lab-elasticache-products` lists `p-espresso`, `p-croissant` and `p-bagel` with their prices."
+    },
+    {
+      "id": "lazy-loading",
+      "title": "Lazy loading: a miss, then hits",
+      "goal": "Read the croissant three times and compare the source, TTL and duration.",
+      "why": "The first read misses and fills the cache; the following reads are hits served from memory. `TTL` counts down from 60, after which the key disappears and the next read misses again. In production the gap between hit and miss grows with the database's load and query cost.",
+      "steps": [
+        {
+          "text": "Create the event `get-croissant` and choose **Test** three times in a row.",
+          "code": {
+            "language": "json",
+            "title": "get-croissant",
+            "content": "{\n  \"action\": \"get\",\n  \"id\": \"p-croissant\"\n}"
+          }
+        },
+        { "text": "Wait more than 60 seconds and choose **Test** once more." }
+      ],
+      "verify": "The first run shows `\"cache\": \"miss\"`, the next two `\"cache\": \"hit\"` with `ttl` counting down (for example 58, 51) and a lower `ms`. After a minute the next run is a `miss` again with `ttl` back near 60. (The very first invocation also includes connection set-up time.)"
+    },
+    {
+      "id": "write-through",
+      "title": "Write-through: update the price everywhere",
+      "goal": "Change the croissant's price through the function and read it from the cache straight away.",
+      "why": "Because the write updates the cache in the same request, the next read is a hit with the new value: no stale window. Combining write-through with lazy loading and a TTL is the usual production pattern.",
+      "steps": [
+        {
+          "text": "Create and run `price-croissant`.",
+          "code": {
+            "language": "json",
+            "title": "price-croissant",
+            "content": "{\n  \"action\": \"set-price\",\n  \"id\": \"p-croissant\",\n  \"priceCents\": 340\n}"
+          }
+        },
+        { "text": "Run `get-croissant` again." }
+      ],
+      "verify": "`get-croissant` returns `\"cache\": \"hit\"` with `\"priceCents\": 340`, and DynamoDB shows `340` too."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: change the table behind the cache",
+      "goal": "Edit a price directly in DynamoDB and see the API keep serving the old price until the TTL expires.",
+      "why": "Anything that writes to the database without updating or deleting the cache key (another service, a console edit, a batch job) leaves stale data. The TTL is the safety net: it caps how long a stale value can live. Shorter TTLs mean fresher data and more misses.",
+      "steps": [
+        { "text": "Run `get-croissant` once so the key is in the cache." },
+        {
+          "text": "In **DynamoDB** → **Explore items** → `lab-elasticache-products`, open `p-croissant`, change `priceCents` to `999` and choose **Save changes**."
+        },
+        {
+          "text": "Run `get-croissant` right away, then again after the `ttl` it reports has passed."
+        }
+      ],
+      "verify": "Right after the console edit, the API still returns `340` as a `hit`: stale. After the TTL expires, it returns `999` as a `miss`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Resources aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "The function times out after 10 seconds on every action, even `seed`.",
+      "cause": "The function in the VPC can't reach DynamoDB: the gateway endpoint is missing or not on the subnets' route table.",
+      "fix": "Check **VPC** → **Endpoints** → `lab-elasticache-ddb-endpoint` → **Route tables** includes the route table of the function's subnets."
+    },
+    {
+      "symptom": "`seed` works but `get` fails with `timed out` or `[Errno 110]`.",
+      "cause": "The cache's security group doesn't allow the function's security group on 6379.",
+      "fix": "`lab-elasticache-cache-sg` needs inbound TCP 6379-6380 from `lab-elasticache-fn-sg`, and the cache must use `lab-elasticache-cache-sg`."
+    },
+    {
+      "symptom": "`get` fails with `Name or service not known` or `KeyError: 'CACHE_HOST'`.",
+      "cause": "The environment variable is missing or contains `:6379` or `https://`.",
+      "fix": "Set `CACHE_HOST` to the bare host name from the cache's **Endpoint**."
+    },
+    {
+      "symptom": "Creating the function fails because the role can't create network interfaces.",
+      "cause": "The role lacks `AWSLambdaVPCAccessExecutionRole`, or it isn't usable yet.",
+      "fix": "Attach the policy, wait ~10 seconds and create the function again."
+    },
+    {
+      "symptom": "Saving the inline policy fails with a JSON or `Malformed policy` error.",
+      "cause": "The pasted JSON was changed while editing.",
+      "fix": "Paste it again and replace only `REPLACE_WITH_ACCOUNT_ID`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**ElastiCache** → **Caches**: select `lab-elasticache-cache`, choose **Actions** → **Delete**, choose no final backup and confirm."
+    },
+    {
+      "text": "**Lambda** → **Functions**: delete `lab-elasticache-menu`. Its network interfaces are released over the next minutes. **CloudWatch** → **Log groups**: delete `/aws/lambda/lab-elasticache-menu`."
+    },
+    { "text": "**DynamoDB** → **Tables**: delete `lab-elasticache-products`." },
+    {
+      "text": "**VPC** → **Endpoints**: select `lab-elasticache-ddb-endpoint`, choose **Actions** → **Delete VPC endpoints** and confirm."
+    },
+    { "text": "**IAM** → **Roles**: delete `lab-elasticache-fn-role`." },
+    {
+      "text": "When the cache is gone and the function's network interfaces are released (**EC2** → **Network Interfaces** shows none for `lab-elasticache-fn-sg`), delete `lab-elasticache-cache-sg` first, then `lab-elasticache-fn-sg`."
+    },
+    {
+      "text": "Search for `lab-elasticache` in ElastiCache, Lambda, DynamoDB, VPC, EC2 security groups, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "ElastiCache Serverless (Valkey)",
+      "usage": "Minimum 100 MB of data for about 1 hour, a few hundred requests",
+      "freeTier": false,
+      "cost": "About $0.01 per hour"
+    },
+    {
+      "service": "Amazon DynamoDB (on-demand)",
+      "usage": "3 items, a few dozen reads and writes",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "VPC gateway endpoint",
+      "usage": "1 endpoint for DynamoDB",
+      "freeTier": true,
+      "cost": "$0.00 — gateway endpoints are free"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Which caching strategy caches only data that is actually requested, at the cost of a slow first read and possible staleness?",
+      "answer": "Lazy loading (cache-aside)."
+    },
+    {
+      "question": "Users must never see an old price after an update through your API. What do you add to lazy loading?",
+      "answer": "Write-through (update or delete the cache key on every write), plus a TTL as a safety net for writes that bypass the API."
+    },
+    {
+      "question": "You need a leaderboard with sorted scores, replication across AZs and persistence. Valkey/Redis OSS or Memcached?",
+      "answer": "Valkey or Redis OSS: sorted sets, replication and persistence; Memcached has none of them."
+    },
+    {
+      "question": "A Lambda function in a private subnet must read DynamoDB without a NAT gateway. What do you create?",
+      "answer": "A gateway VPC endpoint for DynamoDB on the subnet's route table."
+    },
+    {
+      "question": "What happens to cached keys when their TTL expires, and why set one on every key?",
+      "answer": "They are removed, so the next read misses and reloads fresh data; a TTL bounds staleness and keeps memory from filling with unused keys."
+    }
+  ],
+  "extensions": [
+    "Add a `delete-product` action that deletes the item and the cache key (`DEL`), and compare invalidation with write-through.",
+    "Cache the whole menu as one key with a 10-second TTL and measure how many DynamoDB reads it saves under a loop of 100 `get` calls.",
+    "Recreate the cache as a node-based Valkey cluster with one replica and turn on **Multi-AZ** with automatic failover, and compare the settings."
+  ]
+}

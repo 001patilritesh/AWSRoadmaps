@@ -42,7 +42,7 @@ Companion documents:
 | `frontend/` | 3100 | Next.js (App Router), TypeScript, Tailwind, shadcn/ui | UI, and the only entry point for the browser (BFF) |
 | `services/auth/` | 8101 | FastAPI, SQLAlchemy 2, Alembic, Pydantic | Users, credentials, sessions; the only JWT issuer ([plan](plans/auth-service.md), [ADR 0004](adr/0004-jwt-auth-architecture.md)) |
 | `services/email/` | 8102 | FastAPI, Pydantic, tenacity | Renders and sends transactional email; internal only, stateless ([ADR 0005](adr/0005-email-service.md)) |
-| `services/roadmaps/` | 8103 | FastAPI, SQLAlchemy 2, Alembic, Pydantic | Each user's progress through the roadmaps and their daily activity; later the roadmap catalog too ([ADR 0011](adr/0011-progress-in-the-roadmaps-service.md)) |
+| `services/roadmaps/` | 8103 | FastAPI, SQLAlchemy 2, Alembic, Pydantic | Each user's progress through the roadmaps, their daily activity and their own copies of the lab guides; later the roadmap catalog too ([ADR 0011](adr/0011-progress-in-the-roadmaps-service.md), [ADR 0012](adr/0012-lab-guides-as-json-in-a-drawer.md)) |
 | PostgreSQL | 5432 | 17 | Persistence; each service owns its own database, and its role can connect to nothing else |
 
 ---
@@ -199,8 +199,9 @@ Rules:
 8. **Theme-aware styling.** Light/dark mode toggles the `dark` class on `<html>` (`next-themes`);
    use the theme tokens from `globals.css` (`bg-background`, `text-muted-foreground`, …), never fixed
    colors. The shape and material of the shadcn primitives is set in `src/app/skin.css`, not in
-   `components/ui` ([ADR 0006](adr/0006-green-apple-style-theme.md); pink palette and top navbar:
-   [ADR 0009](adr/0009-pink-theme-and-top-navbar.md)).
+   `components/ui` ([ADR 0006](adr/0006-green-apple-style-theme.md); top navbar:
+   [ADR 0009](adr/0009-pink-theme-and-top-navbar.md); dark yellow palette:
+   [ADR 0013](adr/0013-dark-yellow-theme.md)).
 9. **Announcing things.** Confirmations and errors are a `toast` (sonner). Animations come from
    `src/app/motion.css`, always with `motion-safe:`.
 

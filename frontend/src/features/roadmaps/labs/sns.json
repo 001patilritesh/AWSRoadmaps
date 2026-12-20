@@ -1,0 +1,328 @@
+{
+  "service": "sns",
+  "title": "Amazon SNS — Order events fanned out to filtered queues, with an email alarm",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.01 if you clean up the same day (requests and one alarm in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "An online shop publishes one event per order, and three teams want different slices of them: billing wants every placed order, shipping only orders that need delivery, and the VIP desk only gold customers. You'll fan one SNS topic out to three SQS queues with filter policies, then add an operations alert: a CloudWatch alarm that emails you through SNS when the shipping queue backs up.",
+    "learn": [
+      "Publish once and fan out to many SQS queues",
+      "Filter subscriptions on message attributes and on the message body",
+      "Know what the queue's access policy needs for SNS to deliver",
+      "Compare raw message delivery with the SNS JSON envelope",
+      "Send alerts: a CloudWatch alarm that notifies an SNS email subscription",
+      "Know the SNS FIFO, retry and dead-letter options"
+    ],
+    "services": [
+      { "name": "Amazon SNS", "role": "The orders topic and the alerts topic" },
+      { "name": "Amazon SQS", "role": "Billing, shipping and VIP queues subscribed to the topic" },
+      { "name": "Amazon CloudWatch", "role": "An alarm on the shipping queue's depth" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/sns/architecture.png",
+      "alt": "You publish order events to the orders topic, which fans out to billing, shipping and VIP queues through filter policies; a CloudWatch alarm on the shipping queue publishes to the alerts topic, which emails you; a queue subscribed without an access policy never receives messages."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(Publish message, email)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "topic",
+        "label": "lab-sns-orders",
+        "icon": "sns",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "billing",
+        "label": "lab-sns-billing\n(eventType = order_placed)",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1", "Subscribed queues"]
+      },
+      {
+        "id": "shipping",
+        "label": "lab-sns-shipping\n(delivery = home, locker)",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1", "Subscribed queues"]
+      },
+      {
+        "id": "vip",
+        "label": "lab-sns-vip\n(body: customer.tier = gold)",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1", "Subscribed queues"]
+      },
+      {
+        "id": "alarm",
+        "label": "lab-sns-shipping-backlog",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchAlarm",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "alerts",
+        "label": "lab-sns-alerts",
+        "icon": "sns",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "topic", "label": "Publish order event" },
+      { "from": "topic", "to": "billing", "label": "Filter: attributes" },
+      { "from": "topic", "to": "shipping", "label": "Filter: attributes" },
+      { "from": "topic", "to": "vip", "label": "Filter: message body" },
+      { "from": "shipping", "to": "alarm", "label": "Messages visible ≥ 3", "kind": "logs" },
+      { "from": "alarm", "to": "alerts", "label": "ALARM" },
+      { "from": "alerts", "to": "learner", "label": "Email" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to SNS, SQS and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "An email address you can read during the lab.",
+    "Every resource in this lab is named `lab-sns` or starts with `lab-sns-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "topic-and-queues",
+      "title": "Create the topic and subscribe three queues",
+      "goal": "Create `lab-sns-orders` and three queues, subscribed from the SQS console so their access policies are set for you.",
+      "why": "**Fan-out**: the publisher sends once and SNS pushes a copy to every subscriber (SQS, Lambda, HTTP/S, email, SMS, Firehose), so teams consume independently and at their own pace through their own queues. A queue only accepts SNS messages if its **access policy** allows `sqs:SendMessage` from the topic; subscribing from the queue's page adds it.",
+      "steps": [
+        {
+          "text": "Open **SNS** → **Topics** → **Create topic**: **Type** `Standard`, **Name** `lab-sns-orders` → **Create topic**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Orders topic ARN** — e.g. `arn:aws:sns:us-east-1:111122223333:lab-sns-orders`."
+          }
+        },
+        {
+          "text": "Open **SQS** and create three Standard queues with default settings: `lab-sns-billing`, `lab-sns-shipping` and `lab-sns-vip`."
+        },
+        {
+          "text": "Open `lab-sns-billing` → **Subscribe to Amazon SNS topic**, choose `lab-sns-orders` and **Save**. Do the same for `lab-sns-shipping` and `lab-sns-vip`."
+        },
+        {
+          "text": "Open `lab-sns-billing` → **Access policy** tab and read the statement that was added."
+        }
+      ],
+      "verify": "**SNS** → `lab-sns-orders` → **Subscriptions** lists three `SQS` subscriptions with **Status** `Confirmed`. The billing queue's access policy allows `sqs:SendMessage` for `sns.amazonaws.com` with a condition `aws:SourceArn` = your topic ARN."
+    },
+    {
+      "id": "filters",
+      "title": "Add filter policies",
+      "goal": "Give each subscription a filter: billing and shipping on message attributes, VIP on the message body.",
+      "why": "Without a filter a subscriber gets every message. A **filter policy** is evaluated by SNS, so subscribers don't pay to receive and discard messages. The scope is either **message attributes** (the default) or the **message body** (JSON); policies support exact values, `prefix`, `anything-but`, numeric ranges and `exists`.",
+      "steps": [
+        {
+          "text": "In **SNS** → `lab-sns-orders` → **Subscriptions**, select the `lab-sns-billing` subscription → **Edit** → **Subscription filter policy** on, **Filter policy scope** `Message attributes`, paste this and **Save changes**.",
+          "code": {
+            "language": "json",
+            "title": "Billing filter",
+            "content": "{\n  \"eventType\": [\"order_placed\"]\n}"
+          }
+        },
+        {
+          "text": "Edit the `lab-sns-shipping` subscription the same way with this policy.",
+          "code": {
+            "language": "json",
+            "title": "Shipping filter",
+            "content": "{\n  \"eventType\": [\"order_placed\"],\n  \"delivery\": [\"home\", \"locker\"]\n}"
+          }
+        },
+        {
+          "text": "Edit the `lab-sns-vip` subscription: **Filter policy scope** `Message body`, this policy, and turn on **Enable raw message delivery**. **Save changes**.",
+          "code": {
+            "language": "json",
+            "title": "VIP filter",
+            "content": "{\n  \"customer\": {\n    \"tier\": [\"gold\"]\n  }\n}"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "Filter policy changes can take up to 15 minutes to apply fully; usually it's under a minute."
+          }
+        }
+      ],
+      "verify": "Each subscription's **Subscription filter policy** tab shows its policy; the VIP one shows scope `MessageBody` and **Raw message delivery** `Enabled`."
+    },
+    {
+      "id": "publish",
+      "title": "Publish orders and see who gets what",
+      "goal": "Publish three events with different attributes and bodies and check each queue.",
+      "why": "Message attributes are typed key-value pairs outside the body; they're the classic way to route without parsing payloads. With **raw message delivery** the queue receives your body as-is; without it SQS receives an SNS JSON envelope with `Type`, `MessageId`, `TopicArn`, `Message` and `MessageAttributes`.",
+      "steps": [
+        {
+          "text": "Open the topic → **Publish message**. Paste this body, add the attributes below, and choose **Publish message**.",
+          "code": {
+            "language": "json",
+            "title": "Message 1",
+            "content": "{\n  \"orderId\": \"o-501\",\n  \"customer\": { \"id\": \"c-1\", \"tier\": \"gold\" },\n  \"totalCents\": 12900\n}"
+          },
+          "fields": [
+            { "field": "Attribute 1 — Type String", "value": "Name eventType, Value order_placed" },
+            { "field": "Attribute 2 — Type String", "value": "Name delivery, Value home" }
+          ]
+        },
+        {
+          "text": "Publish message 2: body `{\"orderId\": \"o-502\", \"customer\": {\"id\": \"c-2\", \"tier\": \"silver\"}, \"totalCents\": 2500}` with attributes `eventType` = `order_placed` and `delivery` = `pickup`."
+        },
+        {
+          "text": "Publish message 3: body `{\"orderId\": \"o-501\", \"customer\": {\"id\": \"c-1\", \"tier\": \"gold\"}, \"reason\": \"changed mind\"}` with attribute `eventType` = `order_cancelled`."
+        },
+        {
+          "text": "In **SQS**, open each queue → **Send and receive messages** → **Poll for messages**, and open the messages."
+        }
+      ],
+      "verify": "`lab-sns-billing` has o-501 and o-502 (both placed) in the SNS JSON envelope; `lab-sns-shipping` has only o-501 (pickup isn't delivered); `lab-sns-vip` has o-501 twice (placed and cancelled, both gold), as plain JSON bodies thanks to raw delivery. Delete all received messages."
+    },
+    {
+      "id": "alerts",
+      "title": "Email an alert when shipping backs up",
+      "goal": "Create `lab-sns-alerts` with an email subscription and a CloudWatch alarm that notifies it when the shipping queue holds 3 or more messages.",
+      "why": "SNS is also the notification layer for operations: CloudWatch alarms, budgets, health events and many services publish to a topic, and people subscribe by email, SMS or chat tools. Email subscriptions must be confirmed by the recipient first.",
+      "steps": [
+        {
+          "text": "Create a Standard topic `lab-sns-alerts`. Choose **Create subscription**: **Protocol** `Email`, **Endpoint** your email → **Create subscription**. Confirm it from the email you receive."
+        },
+        {
+          "text": "Open **CloudWatch** → **Alarms** → **Create alarm** → **Select metric** → **SQS** → **Queue Metrics**, select `lab-sns-shipping` / `ApproximateNumberOfMessagesVisible` → **Select metric**."
+        },
+        {
+          "text": "Enter these values and continue through the pages, then **Create alarm**.",
+          "fields": [
+            { "field": "Statistic", "value": "Maximum" },
+            { "field": "Period", "value": "1 minute" },
+            { "field": "Threshold type", "value": "Static" },
+            {
+              "field": "Whenever ApproximateNumberOfMessagesVisible is",
+              "value": "Greater/Equal than 3"
+            },
+            { "field": "Datapoints to alarm", "value": "1 out of 1" },
+            {
+              "field": "Alarm state trigger",
+              "value": "In alarm → Select an existing SNS topic → lab-sns-alerts"
+            },
+            { "field": "Alarm name", "value": "lab-sns-shipping-backlog" }
+          ]
+        },
+        {
+          "text": "Publish message 1 from the previous task three more times (same body and attributes), so three messages wait in `lab-sns-shipping`. Don't poll the queue."
+        }
+      ],
+      "verify": "Within about 5 minutes the alarm goes to `In alarm` and you receive an email titled `ALARM: \"lab-sns-shipping-backlog\" in US East (N. Virginia)`. Poll and delete the shipping messages; the alarm returns to `OK` a few minutes later."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a queue SNS can't write to",
+      "goal": "Subscribe a new queue from the SNS side, see messages never arrive, and fix the queue's access policy.",
+      "why": "Subscribing from the **SNS** console creates the subscription but doesn't touch the queue's access policy, so SQS rejects SNS's deliveries. SNS retries according to its delivery policy and then drops the message unless the subscription has a **redrive policy** (DLQ). It's one of the most common fan-out mistakes.",
+      "steps": [
+        { "text": "Create a Standard queue `lab-sns-audit` with defaults and copy its **ARN**." },
+        {
+          "text": "In **SNS** → `lab-sns-orders` → **Create subscription**: **Protocol** `Amazon SQS`, **Endpoint** the `lab-sns-audit` ARN → **Create subscription**. Publish message 1 again."
+        },
+        { "text": "Poll `lab-sns-audit` in SQS: nothing arrives, even after a minute." },
+        {
+          "text": "Fix it: open `lab-sns-audit` → **Access policy** → **Edit**, replace the policy with this one (replace the two placeholders with the `lab-sns-audit` ARN and your **Orders topic ARN**), **Save**, and publish message 1 again.",
+          "code": {
+            "language": "json",
+            "title": "lab-sns-audit access policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"AllowOrdersTopic\",\n      \"Effect\": \"Allow\",\n      \"Principal\": { \"Service\": \"sns.amazonaws.com\" },\n      \"Action\": \"sqs:SendMessage\",\n      \"Resource\": \"REPLACE_WITH_AUDIT_QUEUE_ARN\",\n      \"Condition\": {\n        \"ArnEquals\": { \"aws:SourceArn\": \"REPLACE_WITH_ORDERS_TOPIC_ARN\" }\n      }\n    }\n  ]\n}"
+          }
+        }
+      ],
+      "verify": "Before the fix `lab-sns-audit` stays empty; after the fix the next published message arrives in it. (The message published before the fix is lost.)"
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Topics or queues aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "A queue receives every message despite its filter.",
+      "cause": "The filter policy wasn't saved, or the scope is wrong (attributes vs body).",
+      "fix": "Open the subscription → **Subscription filter policy** and check the policy and its scope; wait a minute for changes to apply."
+    },
+    {
+      "symptom": "`lab-sns-shipping` gets nothing.",
+      "cause": "The `delivery` attribute is missing, misspelled, or its value is not `home` or `locker`; attribute names and values are case-sensitive.",
+      "fix": "Publish again with attribute **Name** `delivery`, **Type** `String`, **Value** `home`."
+    },
+    {
+      "symptom": "No alarm email.",
+      "cause": "The email subscription is `Pending confirmation`, or the alarm hasn't evaluated yet.",
+      "fix": "Confirm the subscription from the email (check spam), and wait up to 5 minutes; SQS metrics arrive every minute."
+    },
+    {
+      "symptom": "Saving a filter or access policy fails with a JSON error.",
+      "cause": "The pasted JSON was changed while editing.",
+      "fix": "Paste it again and replace only the placeholders."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**CloudWatch** → **Alarms**: select `lab-sns-shipping-backlog` → **Actions** → **Delete**."
+    },
+    {
+      "text": "**SNS** → **Topics**: delete `lab-sns-orders` and `lab-sns-alerts` (type `delete me`). Then **Subscriptions**: delete any `lab-sns` subscriptions still listed."
+    },
+    {
+      "text": "**SQS** → **Queues**: delete `lab-sns-billing`, `lab-sns-shipping`, `lab-sns-vip` and `lab-sns-audit`."
+    },
+    { "text": "Search for `lab-sns` in SNS, SQS and CloudWatch alarms to confirm nothing is left." }
+  ],
+  "cost": [
+    {
+      "service": "Amazon SNS",
+      "usage": "About 20 publishes and deliveries to SQS, a few emails",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    },
+    {
+      "service": "Amazon SQS",
+      "usage": "A few hundred requests",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "CloudWatch alarm",
+      "usage": "1 standard alarm for a few hours",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (10 alarms)"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Three services must each process every order event independently and at their own pace. What pattern?",
+      "answer": "SNS fan-out to one SQS queue per service (or EventBridge with one rule per target)."
+    },
+    {
+      "question": "A subscriber only wants events where `amount` > 100, and the publisher can't change. Where do you filter?",
+      "answer": "In an SNS subscription filter policy with a numeric condition, on attributes or (with body scope) on the JSON body."
+    },
+    {
+      "question": "Messages published to a topic never reach a subscribed SQS queue. What's the first thing to check?",
+      "answer": "The queue's access policy must allow `sqs:SendMessage` from `sns.amazonaws.com` for that topic ARN (and KMS key permissions if the queue is encrypted)."
+    },
+    {
+      "question": "Order events for one customer must stay in order across the fan-out. What do you use?",
+      "answer": "An SNS FIFO topic with message group IDs, subscribed by SQS FIFO queues."
+    },
+    {
+      "question": "What does raw message delivery change for an SQS subscriber?",
+      "answer": "The queue receives the published body as-is instead of the SNS JSON envelope with metadata."
+    }
+  ],
+  "extensions": [
+    "Add a **redrive policy** (DLQ) to the `lab-sns-audit` subscription and repeat the broken setup: undeliverable messages now land in the DLQ.",
+    "Change the shipping filter to `{\"totalCents\": [{\"numeric\": [\">=\", 5000]}]}` with body scope and test it.",
+    "Subscribe a Lambda function to `lab-sns-orders` and log the SNS event it receives."
+  ]
+}

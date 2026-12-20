@@ -11,6 +11,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from app.core.security.jwt_verifier import ACCESS_TOKEN_TYPE, ALGORITHM
+from app.modules.lab_notes.models import LabNote
 from app.modules.progress.models import ExploredService
 from app.modules.progress.repository import RoadmapTotals
 
@@ -71,6 +72,37 @@ class InMemoryProgressRepository:
                 day = row.explored_at.astimezone(zone).date()
                 counts[day] = counts.get(day, 0) + 1
         return counts
+
+
+class InMemoryLabNoteRepository:
+    def __init__(self) -> None:
+        self._rows: dict[tuple[uuid.UUID, str], LabNote] = {}
+        self._next_id = 1
+
+    def get(self, owner_id: uuid.UUID, service_id: str) -> LabNote | None:
+        return self._rows.get((owner_id, service_id))
+
+    def save(self, owner_id: uuid.UUID, service_id: str, content: str) -> LabNote:
+        now = datetime.now(UTC)
+        note = self._rows.get((owner_id, service_id))
+        if note is None:
+            note = LabNote(
+                id=self._next_id,
+                owner_id=owner_id,
+                service_id=service_id,
+                content=content,
+                created_at=now,
+                updated_at=now,
+            )
+            self._rows[(owner_id, service_id)] = note
+            self._next_id += 1
+        else:
+            note.content = content
+            note.updated_at = now
+        return note
+
+    def remove(self, owner_id: uuid.UUID, service_id: str) -> bool:
+        return self._rows.pop((owner_id, service_id), None) is not None
 
 
 class FakeUnitOfWork:

@@ -1,0 +1,414 @@
+{
+  "service": "sts",
+  "title": "AWS STS — Temporary credentials for an auditor role with AssumeRole",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.01 if you clean up the same day (IAM, STS and CloudTrail event history are free)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A company's developers have almost no standing permissions. When one of them needs to look at the audit files, they temporarily become an auditor by assuming a role, get credentials that expire on their own, and every switch is recorded. You'll build that role, limit who may assume it with a trust policy, switch into it from the console, find the AssumeRole call and its temporary keys in CloudTrail, then cut off live sessions.",
+    "learn": [
+      "Explain how AWS STS issues temporary credentials: access key, secret key and session token",
+      "Write a role trust policy that names exactly who may call `sts:AssumeRole`",
+      "Switch role in the console and see who you are during the session",
+      "Find `AssumeRole` events and the `ASIA` temporary keys in CloudTrail",
+      "Revoke active role sessions and see why that's needed",
+      "Know where federation (SAML, OIDC, IAM Identity Center) fits: it also ends in STS temporary credentials"
+    ],
+    "services": [
+      { "name": "AWS STS", "role": "Issues the temporary credentials when the role is assumed" },
+      { "name": "AWS IAM", "role": "The developer user, the auditor role and their policies" },
+      { "name": "Amazon S3", "role": "The audit bucket only the role can read" },
+      {
+        "name": "AWS CloudTrail",
+        "role": "Event history shows each AssumeRole call and who made it"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/sts/architecture.png",
+      "alt": "The developer signs in as lab-sts-dev, calls STS AssumeRole for lab-sts-auditor-role, receives temporary credentials and reads the audit bucket; CloudTrail records the AssumeRole call; revoked sessions get AccessDenied."
+    },
+    "nodes": [
+      { "id": "developer", "label": "Developer\n(browser)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "user",
+        "label": "lab-sts-dev\n(can only AssumeRole)",
+        "icon": "iam",
+        "diagramIcon": "aws.security.IAMPermissions",
+        "group": ["AWS Cloud — us-east-1", "IAM (global)"]
+      },
+      {
+        "id": "sts",
+        "label": "AWS STS\nAssumeRole",
+        "icon": "sts",
+        "diagramIcon": "aws.security.IAMAWSSts",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "role",
+        "label": "lab-sts-auditor-role\n(1-hour session)",
+        "icon": "iam",
+        "diagramIcon": "aws.security.IAMRole",
+        "group": ["AWS Cloud — us-east-1", "IAM (global)"]
+      },
+      {
+        "id": "s3",
+        "label": "lab-sts-audit-<account ID>",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "trail",
+        "label": "CloudTrail\nevent history",
+        "icon": "cloudtrail",
+        "diagramIcon": "aws.management.Cloudtrail",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "developer", "to": "user", "label": "Sign in" },
+      { "from": "user", "to": "sts", "label": "sts:AssumeRole (Switch role)" },
+      { "from": "sts", "to": "role", "label": "Trust policy OK: ASIA… credentials" },
+      { "from": "role", "to": "s3", "label": "ListBucket / GetObject" },
+      { "from": "sts", "to": "trail", "label": "AssumeRole event", "kind": "logs" },
+      {
+        "from": "s3",
+        "to": "role",
+        "label": "AccessDenied after Revoke sessions",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (not the root user).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. IAM and STS work from any region, but the bucket and CloudTrail event history are regional.",
+    "Every resource in this lab is named `lab-sts` or starts with `lab-sts-`, so you can find and delete them all at the end.",
+    "A second browser or a private/incognito window, to sign in as the lab user while you stay signed in as admin.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "create-bucket",
+      "title": "Create the audit bucket",
+      "goal": "Create a private bucket with one audit file in it.",
+      "why": "The role exists to reach something the developer can't reach on their own. A bucket with one file makes \"can I read it?\" easy to check.",
+      "steps": [
+        {
+          "text": "Choose your account name at the top right of the console and copy the 12-digit **Account ID**.",
+          "callout": { "kind": "note", "text": "**Account ID** — 12 digits, e.g. `111122223333`." }
+        },
+        {
+          "text": "On your computer, create a text file `october.txt` containing `October audit: 3 findings, all closed.`"
+        },
+        { "text": "In the console search bar, type **S3** and open it. Choose **Create bucket**." },
+        {
+          "text": "Enter **Bucket name** `lab-sts-audit-ACCOUNT_ID` with your **Account ID** in place of `ACCOUNT_ID`, leave all other settings as default (public access stays blocked) and choose **Create bucket**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Bucket name** — e.g. `lab-sts-audit-111122223333`. Bucket names are global, hence the account ID."
+          }
+        },
+        {
+          "text": "Open the bucket, choose **Upload** → **Add files**, pick `october.txt` and choose **Upload**."
+        }
+      ],
+      "verify": "The bucket lists `october.txt`, a few dozen bytes, and the bucket's **Permissions** tab shows **Block all public access** `On`."
+    },
+    {
+      "id": "create-role",
+      "title": "Create the auditor role",
+      "goal": "Create `lab-sts-auditor-role` that principals in this account may assume, with read access to the audit bucket.",
+      "why": "A role has no password or keys. Whoever assumes it gets temporary credentials from STS with the role's permissions, for a limited time. Trusting **This account** writes a trust policy with the account root as principal: any user or role in the account whose own policy allows `sts:AssumeRole` on this role can assume it.",
+      "steps": [
+        { "text": "Open **IAM** → **Roles** → **Create role**." },
+        {
+          "text": "Choose **Trusted entity type** `AWS account`, select **This account (ACCOUNT_ID)**, leave **Options** cleared and choose **Next**."
+        },
+        { "text": "Don't select any policy on **Add permissions**: choose **Next**." },
+        {
+          "text": "Enter **Role name** `lab-sts-auditor-role`, **Description** `Read-only access to the audit bucket` and choose **Create role**."
+        },
+        {
+          "text": "Open `lab-sts-auditor-role`. Choose **Add permissions** → **Create inline policy** → **JSON** and paste this policy, replacing both `REPLACE_WITH_BUCKET_NAME` with your **Bucket name**.",
+          "code": {
+            "language": "json",
+            "title": "lab-sts-read-audit",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"SeeBuckets\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"s3:ListAllMyBuckets\", \"s3:GetBucketLocation\"],\n      \"Resource\": \"*\"\n    },\n    {\n      \"Sid\": \"ReadAudit\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"s3:ListBucket\", \"s3:GetObject\"],\n      \"Resource\": [\n        \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME\",\n        \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/*\"\n      ]\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Choose **Next**, enter **Policy name** `lab-sts-read-audit` and choose **Create policy**."
+        },
+        {
+          "text": "On the role's **Summary**, copy the **ARN** and look at **Maximum session duration**: `1 hour` by default (it can go up to 12 hours).",
+          "callout": {
+            "kind": "note",
+            "text": "**Role ARN** — e.g. `arn:aws:iam::111122223333:role/lab-sts-auditor-role`."
+          }
+        }
+      ],
+      "verify": "The role's **Permissions** tab lists the inline policy `lab-sts-read-audit`; the **Trust relationships** tab shows `\"AWS\": \"arn:aws:iam::ACCOUNT_ID:root\"` and the action `sts:AssumeRole`."
+    },
+    {
+      "id": "create-user",
+      "title": "Create a developer who can only assume the role",
+      "goal": "Create `lab-sts-dev`, whose only permission is to call `sts:AssumeRole` on the auditor role.",
+      "why": "While the trust policy names the whole account, the role relies on the caller's own policy to allow `sts:AssumeRole` on its ARN. Across accounts both sides must always allow it: the role's trust policy and the caller's identity policy.",
+      "steps": [
+        { "text": "In **IAM**, choose **Users** → **Create user**." },
+        {
+          "text": "Enter these values and choose **Next**.",
+          "fields": [
+            { "field": "User name", "value": "lab-sts-dev" },
+            { "field": "Provide user access to the AWS Management Console", "value": "Selected" },
+            {
+              "field": "Are you providing console access to a person?",
+              "value": "I want to create an IAM user"
+            },
+            {
+              "field": "Console password",
+              "value": "Custom password — a strong password you choose"
+            },
+            { "field": "Users must create a new password at next sign-in", "value": "Cleared" }
+          ],
+          "callout": {
+            "kind": "note",
+            "text": "**Dev password** — the custom password you chose for `lab-sts-dev`."
+          }
+        },
+        {
+          "text": "On **Set permissions**, don't add any permissions: choose **Next**, then **Create user**."
+        },
+        {
+          "text": "Copy the **Console sign-in URL** from the confirmation page and choose **Return to users list**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Sign-in URL** — e.g. `https://111122223333.signin.aws.amazon.com/console`."
+          }
+        },
+        {
+          "text": "Open `lab-sts-dev`, copy its **ARN**, then choose **Add permissions** → **Create inline policy** → **JSON** and paste this policy, replacing `REPLACE_WITH_ROLE_ARN` with your **Role ARN**.",
+          "code": {
+            "language": "json",
+            "title": "lab-sts-allow-assume",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"AssumeAuditorRole\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"sts:AssumeRole\",\n      \"Resource\": \"REPLACE_WITH_ROLE_ARN\"\n    }\n  ]\n}"
+          },
+          "callout": {
+            "kind": "note",
+            "text": "**User ARN** — e.g. `arn:aws:iam::111122223333:user/lab-sts-dev`."
+          }
+        },
+        {
+          "text": "Choose **Next**, enter **Policy name** `lab-sts-allow-assume` and choose **Create policy**."
+        }
+      ],
+      "verify": "`lab-sts-dev` → **Permissions** lists only `lab-sts-allow-assume`. Its summary shows **Console access** `Enabled`."
+    },
+    {
+      "id": "tighten-trust",
+      "title": "Tighten the trust policy to one user",
+      "goal": "Change the role's trust policy so only `lab-sts-dev` may assume it, and only with a session named after the user.",
+      "why": "Trusting the whole account delegates the decision to every identity policy in it. Naming the principal makes the role itself say who may use it. The `sts:RoleSessionName` condition requires the session to be named after the IAM user (the console does this when you switch role), so CloudTrail always shows who was behind a session.",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → `lab-sts-auditor-role` → **Trust relationships** → **Edit trust policy**, replace the whole policy with this one and replace `REPLACE_WITH_USER_ARN` with your **User ARN**.",
+          "code": {
+            "language": "json",
+            "title": "Trust policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"OnlyTheDeveloper\",\n      \"Effect\": \"Allow\",\n      \"Principal\": { \"AWS\": \"REPLACE_WITH_USER_ARN\" },\n      \"Action\": \"sts:AssumeRole\",\n      \"Condition\": {\n        \"StringEquals\": { \"sts:RoleSessionName\": \"${aws:username}\" }\n      }\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Choose **Update policy**.",
+          "callout": {
+            "kind": "warning",
+            "text": "Role changes can take ~10 seconds to apply. If the first switch fails, wait and try again."
+          }
+        }
+      ],
+      "verify": "**Trust relationships** shows `\"AWS\": \"arn:aws:iam::ACCOUNT_ID:user/lab-sts-dev\"` as the only principal."
+    },
+    {
+      "id": "switch-role",
+      "title": "Assume the role from the console",
+      "goal": "Sign in as `lab-sts-dev`, see that S3 is closed, then switch role and read the audit file.",
+      "why": "**Switch role** in the console calls `sts:AssumeRole` for you. STS returns an access key ID starting with `ASIA` (temporary; long-term user keys start with `AKIA`), a secret key and a session token, valid for one hour in the console. While switched, you have only the role's permissions, not your own plus the role's.",
+      "steps": [
+        {
+          "text": "In the private window, open the **Sign-in URL** and sign in with **IAM user name** `lab-sts-dev` and the **Dev password**."
+        },
+        {
+          "text": "Open **S3**. The bucket list shows an error that you don't have permission to list buckets."
+        },
+        {
+          "text": "Choose the user name at the top right → **Switch role**. If a page explains switching roles, choose **Switch role** again.",
+          "callout": {
+            "kind": "tip",
+            "text": "If your account has multi-session support turned on, the menu may show **Add session** or **Switch role** under the identity list. Either works."
+          }
+        },
+        {
+          "text": "Enter these values and choose **Switch Role**.",
+          "fields": [
+            { "field": "Account ID", "value": "Your Account ID" },
+            { "field": "IAM role name", "value": "lab-sts-auditor-role" },
+            { "field": "Display name", "value": "lab-sts-auditor" },
+            { "field": "Display color", "value": "Any color" }
+          ]
+        },
+        {
+          "text": "The top right now shows `lab-sts-auditor` in the color you chose. Open **S3** → your **Bucket name** → `october.txt` → **Open**. The file opens."
+        },
+        {
+          "text": "Open **IAM** → **Users**. You get an error: the role has only S3 read permissions, and your user's own permissions don't apply during the session."
+        }
+      ],
+      "verify": "As `lab-sts-auditor` you can read `october.txt` and can't open IAM users. Before switching, S3 showed only errors."
+    },
+    {
+      "id": "cloudtrail",
+      "title": "Find the AssumeRole call in CloudTrail",
+      "goal": "See the `AssumeRole` event, who called it and the temporary credentials it returned.",
+      "why": "Every STS call is a CloudTrail management event, recorded for free in the 90-day event history. This is how you answer \"who became the auditor, and when?\" Actions taken with the role show the session as `assumed-role/lab-sts-auditor-role/<session name>`.",
+      "steps": [
+        {
+          "text": "In the admin window, open **CloudTrail** → **Event history**. Set the filter to **Event name** and type `AssumeRole`.",
+          "callout": {
+            "kind": "tip",
+            "text": "Events take up to 5 minutes to appear. Choose the refresh button if the list is empty."
+          }
+        },
+        {
+          "text": "Open the newest event whose **User name** is `lab-sts-dev`. In **Event record**, find these parts: `userIdentity.arn` is the user, `requestParameters.roleArn` is the auditor role, `requestParameters.roleSessionName` is `lab-sts-dev`, and `responseElements.credentials.accessKeyId` starts with `ASIA` with an `expiration` one hour later."
+        },
+        {
+          "text": "Clear the filter and set **User name** to `lab-sts-dev`. You see the S3 console's management calls such as `ListBuckets` made with the role session."
+        }
+      ],
+      "verify": "Event history shows an `AssumeRole` event with **Event source** `sts.amazonaws.com`, called by `lab-sts-dev`, returning an `ASIA…` access key with an expiration."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: revoke sessions and remove trust",
+      "goal": "Cut off the live session, then remove the user from the trust policy and watch Switch role fail.",
+      "why": "Temporary credentials stay valid until they expire, even if you change the role. **Revoke active sessions** adds a Deny for every session issued before now. Removing a principal from the trust policy stops new sessions.",
+      "steps": [
+        {
+          "text": "Keep the private window switched to `lab-sts-auditor`. In the admin window, open **IAM** → **Roles** → `lab-sts-auditor-role` → **Revoke sessions** tab → **Revoke active sessions**, confirm, and choose **Revoke active sessions**."
+        },
+        {
+          "text": "Open the **Permissions** tab: a new inline policy `AWSRevokeOlderSessions` denies everything for tokens issued before a timestamp (`aws:TokenIssueTime`)."
+        },
+        {
+          "text": "In the private window, reload the `october.txt` object page or open it again. It fails with access denied, even though the role's own policy still allows it."
+        },
+        {
+          "text": "In the private window, choose the role name at the top right → **Switch back**, then **Switch role** into `lab-sts-auditor-role` again. A new session is issued after the revoke time, so reading `october.txt` works again."
+        },
+        {
+          "text": "In the admin window, edit the trust policy again, change `\"Effect\": \"Allow\"` to `\"Effect\": \"Deny\"` in the `OnlyTheDeveloper` statement and choose **Update policy**."
+        },
+        {
+          "text": "In the private window, switch back and try to switch role again. It fails with `Invalid information in one or more fields`: STS refused because the trust policy no longer allows `lab-sts-dev`."
+        }
+      ],
+      "verify": "After revoking, the old session gets access denied while a fresh session works; after the trust policy change, Switch role fails. CloudTrail shows `AssumeRole` events with an `errorCode` of `AccessDenied` for the failed switch."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The bucket or CloudTrail events aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Switch role fails with `Invalid information in one or more fields` right after you created or edited the role.",
+      "cause": "IAM changes take a few seconds to apply, or the account ID or role name is mistyped.",
+      "fix": "Wait ~10 seconds, check the **Account ID** and the role name `lab-sts-auditor-role`, and try again."
+    },
+    {
+      "symptom": "Switch role fails even with the right values.",
+      "cause": "The user's inline policy has the wrong role ARN, or the trust policy names a different user ARN.",
+      "fix": "Compare the **Role ARN** in `lab-sts-allow-assume` and the **User ARN** in the trust policy with the ARNs on their summary pages."
+    },
+    {
+      "symptom": "Saving a policy fails with `This policy contains a syntax error` or `MalformedPolicyDocument`.",
+      "cause": "The pasted JSON was changed or the placeholder text is still in it.",
+      "fix": "Paste the policy again and replace only the `REPLACE_WITH_...` text, keeping the quotes."
+    },
+    {
+      "symptom": "Switch role is missing from the account menu.",
+      "cause": "You're signed in as the root user. Root can't assume roles.",
+      "fix": "Sign in as `lab-sts-dev` (or another IAM user) with the account's IAM sign-in URL."
+    },
+    {
+      "symptom": "After switching, S3 still shows access denied.",
+      "cause": "The session was revoked before you switched, or the inline policy's bucket name is wrong.",
+      "fix": "Switch back and switch role again to get a new session; check the bucket name in `lab-sts-read-audit`."
+    }
+  ],
+  "cleanup": [
+    { "text": "In the private window, choose **Switch back** and sign out." },
+    {
+      "text": "**IAM** → **Roles**: select `lab-sts-auditor-role`, choose **Delete**, type the role name and confirm. Its inline policies, including `AWSRevokeOlderSessions`, go with it."
+    },
+    {
+      "text": "**IAM** → **Users**: select `lab-sts-dev`, choose **Delete**, type the user name and confirm."
+    },
+    {
+      "text": "**S3**: select your `lab-sts-audit-` bucket and choose **Empty**, type `permanently delete` and confirm. Then select it, choose **Delete**, type the bucket name and confirm."
+    },
+    {
+      "text": "Search for `lab-sts` in IAM (users, roles) and S3 to confirm nothing is left. CloudTrail event history can't be deleted and costs nothing; it ages out after 90 days."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS IAM and AWS STS",
+      "usage": "1 user, 1 role, a few AssumeRole calls",
+      "freeTier": true,
+      "cost": "$0.00 — no charge"
+    },
+    {
+      "service": "Amazon S3",
+      "usage": "1 tiny object, a few requests",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "AWS CloudTrail event history",
+      "usage": "90 days of management events",
+      "freeTier": true,
+      "cost": "$0.00 — event history is free"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "How can you tell temporary STS credentials from an IAM user's long-term access key?",
+      "answer": "Temporary access key IDs start with `ASIA` and come with a session token and an expiration; long-term keys start with `AKIA` and have no session token."
+    },
+    {
+      "question": "You changed a role's permissions policy, but a session issued earlier still works. What do you do?",
+      "answer": "Revoke active sessions: IAM adds a Deny on `aws:TokenIssueTime` for every token issued before now. New sessions keep working."
+    },
+    {
+      "question": "A role's trust policy names `arn:aws:iam::111122223333:root`. Who can assume it?",
+      "answer": "Any IAM user or role in account 111122223333 whose own policies allow `sts:AssumeRole` on that role; the account delegates the decision to identity policies."
+    },
+    {
+      "question": "Which STS API does a mobile app use with Cognito or an OIDC provider, and which one does SAML federation use?",
+      "answer": "`AssumeRoleWithWebIdentity` for OIDC/web identity, `AssumeRoleWithSAML` for SAML. Both return temporary credentials like `AssumeRole`."
+    },
+    {
+      "question": "While switched into a role in the console, do you keep your user's own permissions?",
+      "answer": "No. You have only the role's permissions (and any session policy) until you switch back."
+    }
+  ],
+  "extensions": [
+    "Add a condition `\"Bool\": { \"aws:MultiFactorAuthPresent\": \"true\" }` to the trust policy, give `lab-sts-dev` an MFA device and confirm switching role needs MFA sign-in.",
+    "Create a second role trusted by `lab-sts-auditor-role` and try role chaining: the chained session is limited to 1 hour no matter what maximum you set.",
+    "Read about the external ID (`sts:ExternalId`) and write a trust policy that a third-party vendor's account could use safely."
+  ]
+}

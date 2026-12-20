@@ -1,0 +1,412 @@
+{
+  "service": "lambda",
+  "title": "AWS Lambda — An invoice processor with layers, aliases, SQS batches and failure destinations",
+  "level": "intermediate",
+  "durationMinutes": 90,
+  "estimatedCost": "Under $0.01 if you clean up the same day (everything here is in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "An accounting startup turns incoming invoices into totals with VAT. You'll build the function that does it: shared tax rules in a layer, enough memory to finish in time, versions and a weighted alias for a safe release, an SQS queue that feeds it in batches with a dead-letter queue for bad invoices, and an on-failure destination that captures failed asynchronous calls. Finally you'll switch it off with reserved concurrency and see what callers get.",
+    "learn": [
+      "Tune memory and timeout, and see that CPU grows with memory",
+      "Share code with a layer",
+      "Publish versions and shift traffic with a weighted alias",
+      "Process SQS messages with an event source mapping and partial batch failures",
+      "Send poison messages to a dead-letter queue, and failed async events to a destination",
+      "Throttle a function with reserved concurrency"
+    ],
+    "services": [
+      {
+        "name": "AWS Lambda",
+        "role": "The invoice function, its layer, versions, alias, triggers and concurrency"
+      },
+      {
+        "name": "Amazon SQS",
+        "role": "The invoice queue, its dead-letter queue and the failure destination queue"
+      },
+      { "name": "Amazon SNS", "role": "Invokes the function asynchronously" },
+      { "name": "Amazon CloudWatch Logs", "role": "Shows each batch and each failure" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/lambda/architecture.png",
+      "alt": "The invoice queue feeds the function in batches through an event source mapping, and invoices that keep failing move to the dead-letter queue; SNS invokes the function asynchronously and failed events go to a failure queue; the function uses a layer, a live alias over versions 1 and 2, and writes logs."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(console)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "queue",
+        "label": "lab-lambda-invoices",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "dlq",
+        "label": "lab-lambda-invoices-dlq",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "topic",
+        "label": "lab-lambda-alerts",
+        "icon": "sns",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "fn",
+        "label": "lab-lambda-invoice-processor\n(layer lab-lambda-rules, alias live)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "failures",
+        "label": "lab-lambda-failures\n(on-failure destination)",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "CloudWatch Logs",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "queue", "label": "Send invoices" },
+      { "from": "queue", "to": "fn", "label": "Batches (event source mapping)" },
+      { "from": "queue", "to": "dlq", "label": "After 2 failed receives", "kind": "failure" },
+      { "from": "learner", "to": "topic", "label": "Publish" },
+      { "from": "topic", "to": "fn", "label": "Async invoke" },
+      { "from": "fn", "to": "failures", "label": "Failed async event", "kind": "failure" },
+      { "from": "fn", "to": "logs", "label": "Logs", "kind": "logs" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Lambda, SQS, SNS, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-lambda` or starts with `lab-lambda-`, so you can find and delete them all at the end.",
+    "A way to make a .zip file on your computer (Windows: right-click → **Compress to ZIP file**; macOS: right-click → **Compress**).",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "queues",
+      "title": "Create the queues",
+      "goal": "Create the dead-letter queue, the invoice queue that uses it, and a queue for failed async events.",
+      "why": "An SQS **redrive policy** moves a message to a dead-letter queue (DLQ) after it has been received **maxReceiveCount** times without being deleted, so one bad message can't block or loop forever. The queue's **visibility timeout** must be longer than the function's timeout, or messages reappear while still being processed.",
+      "steps": [
+        {
+          "text": "Open **SQS** → **Create queue**. Choose **Standard**, **Name** `lab-lambda-invoices-dlq`, leave the rest as default and choose **Create queue**."
+        },
+        {
+          "text": "Choose **Queues** → **Create queue** again and enter these values, then **Create queue**.",
+          "fields": [
+            { "field": "Type", "value": "Standard" },
+            { "field": "Name", "value": "lab-lambda-invoices" },
+            { "field": "Visibility timeout", "value": "60 seconds" },
+            { "field": "Dead-letter queue", "value": "Enabled" },
+            { "field": "Choose queue", "value": "lab-lambda-invoices-dlq" },
+            { "field": "Maximum receives", "value": "2" }
+          ]
+        },
+        {
+          "text": "Create a third Standard queue named `lab-lambda-failures` with default settings.",
+          "callout": {
+            "kind": "note",
+            "text": "**Failures queue ARN** — on the queue's **Details**, e.g. `arn:aws:sqs:us-east-1:111122223333:lab-lambda-failures`."
+          }
+        }
+      ],
+      "verify": "**Queues** lists three queues; `lab-lambda-invoices` → **Dead-letter queue** tab shows `lab-lambda-invoices-dlq` with **Maximum receives** `2`."
+    },
+    {
+      "id": "layer",
+      "title": "Package the tax rules as a layer",
+      "goal": "Create the layer `lab-lambda-rules` with a Python module the function will import.",
+      "why": "A **layer** is a .zip extracted into `/opt` of the execution environment, so several functions share libraries or code without bundling them. For Python the files must sit under `python/` in the zip. A function can use up to five layers; **extensions** are also delivered as layers.",
+      "steps": [
+        {
+          "text": "On your computer, create a folder named `python` and in it a file `invoice_rules.py` with this content.",
+          "code": {
+            "language": "python",
+            "title": "python/invoice_rules.py",
+            "content": "VAT_RATE = 0.21\n\n\ndef with_vat(cents):\n    \"\"\"Amount in cents including 21% VAT, rounded to the cent.\"\"\"\n    return round(cents * (1 + VAT_RATE))\n"
+          }
+        },
+        {
+          "text": "Zip the `python` folder itself (not only its contents) into `lab-lambda-rules.zip`, so the zip contains `python/invoice_rules.py`."
+        },
+        {
+          "text": "Open **Lambda** → **Layers** → **Create layer**. Enter **Name** `lab-lambda-rules`, choose **Upload a .zip file** → **Upload** and pick `lab-lambda-rules.zip`, select **Compatible architectures** `arm64`, **Compatible runtimes** Python 3.14 (or the newest Python 3 listed), and choose **Create**."
+        }
+      ],
+      "verify": "The layer page shows `lab-lambda-rules` **Version** `1` with your runtime and `arm64`."
+    },
+    {
+      "id": "function",
+      "title": "Create the function and give it the right memory",
+      "goal": "Create `lab-lambda-invoice-processor` with the layer, then fix a timeout by raising memory.",
+      "why": "Lambda gives CPU in proportion to memory (one full vCPU at 1,769 MB). A CPU-bound function at 128 MB can be ten times slower, and since you pay per GB-second, more memory is often both faster and no more expensive. The **timeout** (up to 15 minutes) stops runaway invocations.",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → **Create role** → **AWS service** → **Lambda** → **Next**. Select `AWSLambdaBasicExecutionRole` and `AWSLambdaSQSQueueExecutionRole`, choose **Next**, name it `lab-lambda-processor-role` and choose **Create role**."
+        },
+        {
+          "text": "Open the role → **Add permissions** → **Create inline policy** → **JSON**, paste this policy with your **Failures queue ARN**, and save it as `lab-lambda-send-failures`.",
+          "code": {
+            "language": "json",
+            "title": "lab-lambda-send-failures",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"OnFailureDestination\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"sqs:SendMessage\",\n      \"Resource\": \"REPLACE_WITH_FAILURES_QUEUE_ARN\"\n    }\n  ]\n}"
+          },
+          "callout": { "kind": "warning", "text": "A new role can take ~10 seconds to be usable." }
+        },
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch**: **Function name** `lab-lambda-invoice-processor`, **Runtime** Python 3.14 (or the newest Python 3 listed), **Architecture** `arm64`, **Execution role** `Use an existing role` → `lab-lambda-processor-role`. Choose **Create function**."
+        },
+        {
+          "text": "Scroll to **Layers** → **Add a layer** → **Custom layers** → `lab-lambda-rules`, **Version** `1` → **Add**. Then replace `lambda_function.py` with this code and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\n\nfrom invoice_rules import with_vat  # from the layer, in /opt/python\n\nRULES = \"2026-Q2\"\n\n\ndef process(invoice):\n    if invoice[\"amountCents\"] <= 0:\n        raise ValueError(f\"Invalid amount for {invoice['invoiceId']}\")\n    return {\"invoiceId\": invoice[\"invoiceId\"], \"totalCents\": with_vat(invoice[\"amountCents\"])}\n\n\ndef busy(loops):\n    total = 0\n    for i in range(loops):\n        total += i * i\n    return total\n\n\ndef lambda_handler(event, context):\n    records = event.get(\"Records\", [])\n    if records and records[0].get(\"eventSource\") == \"aws:sqs\":\n        failures = []\n        for record in records:\n            try:\n                print(json.dumps(process(json.loads(record[\"body\"]))))\n            except (ValueError, KeyError) as error:\n                print(f\"Failed message {record['messageId']}: {error}\")\n                failures.append({\"itemIdentifier\": record[\"messageId\"]})\n        return {\"batchItemFailures\": failures}\n    if records:  # SNS delivers the invoice as the message text\n        event = json.loads(records[0][\"Sns\"][\"Message\"])\n    busy(event.get(\"work\", 0))\n    if event.get(\"fail\"):\n        raise RuntimeError(f\"Asked to fail invoice {event.get('invoiceId')}\")\n    result = process(event)\n    return {**result, \"rules\": RULES, \"version\": context.function_version,\n            \"memoryMB\": context.memory_limit_in_mb}\n"
+          }
+        },
+        {
+          "text": "Create a test event `heavy` and choose **Test**. With the default 128 MB and 3-second timeout, it fails.",
+          "code": {
+            "language": "json",
+            "title": "heavy",
+            "content": "{\n  \"invoiceId\": \"inv-1001\",\n  \"amountCents\": 10000,\n  \"work\": 3000000\n}"
+          }
+        },
+        {
+          "text": "Choose **Configuration** → **General configuration** → **Edit**, set **Memory** `1769` MB and **Timeout** `10` seconds, and **Save**. Run `heavy` again."
+        }
+      ],
+      "verify": "At 128 MB the test fails with `Task timed out after 3.00 seconds`. At 1769 MB it succeeds in well under a second with `\"totalCents\": 12100`, `\"rules\": \"2026-Q2\"`, `\"version\": \"$LATEST\"`; the log's `REPORT` line shows the shorter **Duration** and the **Max Memory Used**."
+    },
+    {
+      "id": "versions-alias",
+      "title": "Publish versions and shift traffic with an alias",
+      "goal": "Publish version 1, point alias `live` at it, release version 2 to 10% of traffic.",
+      "why": "A **version** is an immutable snapshot of code and configuration (`$LATEST` is the only editable one). An **alias** is a named pointer to a version, and callers use the alias ARN, so you release by moving the alias, roll back by moving it back, and can split traffic between two versions for a canary.",
+      "steps": [
+        {
+          "text": "Choose **Actions** → **Publish new version**, **Version description** `Rules 2026-Q2`, **Publish**."
+        },
+        {
+          "text": "Choose **Aliases** tab → **Create alias**: **Name** `live`, **Version** `1`, **Save**."
+        },
+        {
+          "text": "Go back to the function (the breadcrumb `lab-lambda-invoice-processor`). In the code, change `RULES = \"2026-Q2\"` to `RULES = \"2026-Q3\"`, choose **Deploy**, then **Actions** → **Publish new version** with description `Rules 2026-Q3`."
+        },
+        {
+          "text": "Open **Aliases** → `live` → **Edit**. Under **Weighted alias**, choose **Additional version** `2` with **Weight** `10` %, and **Save**."
+        },
+        {
+          "text": "On the `live` alias page, open the **Test** tab (tests here invoke the alias), create an event `normal` and choose **Test** about 15 times, watching `version` in the response.",
+          "code": {
+            "language": "json",
+            "title": "normal",
+            "content": "{\n  \"invoiceId\": \"inv-1002\",\n  \"amountCents\": 5000\n}"
+          }
+        }
+      ],
+      "verify": "The alias `live` shows version `1` at 90% and version `2` at 10%. Most responses show `\"version\": \"1\"` with `\"rules\": \"2026-Q2\"`; about one in ten shows `\"version\": \"2\"` with `2026-Q3`."
+    },
+    {
+      "id": "sqs-trigger",
+      "title": "Process the invoice queue in batches",
+      "goal": "Add an SQS trigger with partial batch failure reporting and send a good and a bad invoice.",
+      "why": "For queues and streams, Lambda runs an **event source mapping** that polls for you and invokes the function with batches. If the function throws, the whole batch returns to the queue; returning `batchItemFailures` retries only the failed messages. After `maxReceiveCount` attempts, SQS moves a message to the DLQ.",
+      "steps": [
+        {
+          "text": "Open the function (not the alias) → **Add trigger** → **SQS**. Enter these values and choose **Add**.",
+          "fields": [
+            { "field": "SQS queue", "value": "lab-lambda-invoices" },
+            { "field": "Activate trigger", "value": "Selected" },
+            { "field": "Batch size", "value": "5" },
+            { "field": "Batch window", "value": "0" },
+            { "field": "Report batch item failures", "value": "Selected" }
+          ]
+        },
+        {
+          "text": "Open **SQS** → `lab-lambda-invoices` → **Send and receive messages**. Send this body, then send a second message with the bad invoice.",
+          "code": {
+            "language": "json",
+            "title": "Good invoice",
+            "content": "{\n  \"invoiceId\": \"inv-2001\",\n  \"amountCents\": 8000\n}"
+          }
+        },
+        {
+          "text": "Send the bad invoice.",
+          "code": {
+            "language": "json",
+            "title": "Bad invoice",
+            "content": "{\n  \"invoiceId\": \"inv-2002\",\n  \"amountCents\": -500\n}"
+          }
+        },
+        {
+          "text": "Wait about 2 minutes (the bad message is retried after the 60-second visibility timeout). Open `lab-lambda-invoices-dlq` → **Send and receive messages** → **Poll for messages**."
+        },
+        {
+          "text": "Open the function → **Monitor** → **View CloudWatch logs** and read the newest streams."
+        }
+      ],
+      "verify": "The logs show `{\"invoiceId\": \"inv-2001\", \"totalCents\": 9680}` once and `Failed message … Invalid amount for inv-2002` twice. Polling the DLQ returns the `inv-2002` message; the good invoice was not retried."
+    },
+    {
+      "id": "async-destination",
+      "title": "Capture failed async events with a destination",
+      "goal": "Invoke the function asynchronously through SNS and send failures to `lab-lambda-failures`.",
+      "why": "For **asynchronous** invocations (S3, SNS, EventBridge…) Lambda queues the event and retries a failure up to twice. An **on-failure destination** (SQS, SNS, Lambda, EventBridge or S3) then receives the event plus the error and context; it's richer than the older DLQ setting, which gets only the event.",
+      "steps": [
+        {
+          "text": "On the function, choose **Configuration** → **Asynchronous invocation** → **Edit**, set **Retry attempts** `0` and **Save**. Then **Configuration** → **Destinations** → **Add destination**: **Source** `Asynchronous invocation`, **Condition** `On failure`, **Destination type** `SQS queue`, **Destination** `lab-lambda-failures` → **Save**."
+        },
+        {
+          "text": "Open **SNS** → **Topics** → **Create topic**: **Standard**, **Name** `lab-lambda-alerts` → **Create topic**. Back in the function, **Add trigger** → **SNS** → topic `lab-lambda-alerts` → **Add**."
+        },
+        {
+          "text": "In the topic, choose **Publish message** and publish this body. Then publish a second message with the same body but `\"fail\": true`.",
+          "code": {
+            "language": "json",
+            "title": "Message body",
+            "content": "{\n  \"invoiceId\": \"inv-3001\",\n  \"amountCents\": 1200,\n  \"fail\": false\n}"
+          }
+        },
+        {
+          "text": "Open **SQS** → `lab-lambda-failures` → **Send and receive messages** → **Poll for messages**, and open the message."
+        }
+      ],
+      "verify": "The failures queue has one message. Its body contains `\"condition\": \"RetriesExhausted\"`, the original SNS event in `requestPayload`, and `responsePayload` with `\"errorMessage\": \"Asked to fail invoice inv-3001\"`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: throttle to zero",
+      "goal": "Set reserved concurrency to 0 and see synchronous, queued and async callers react.",
+      "why": "**Reserved concurrency** guarantees and caps how many instances a function may run; 0 stops all invocations. Synchronous callers get a `429 TooManyRequestsException` and must retry; SQS messages simply wait in the queue; async events are retried by Lambda for up to 6 hours. **Provisioned concurrency** is different: it keeps instances warm to remove cold starts.",
+      "steps": [
+        {
+          "text": "On the function, choose **Configuration** → **Concurrency and recursion detection** → **Edit**, choose **Reserve concurrency**, enter `0` and **Save**."
+        },
+        {
+          "text": "Run the `heavy` test event. Then send the good invoice from the previous task to `lab-lambda-invoices` again."
+        },
+        {
+          "text": "Open `lab-lambda-invoices`: **Messages available** stays at `1`. Now edit concurrency again, choose **Use unreserved account concurrency**, **Save**, and check the queue and the logs after a minute."
+        }
+      ],
+      "verify": "While reserved concurrency is 0, the test fails with `Rate Exceeded` (a throttle) and the message waits in the queue. After removing the limit, the message is processed and the logs show `inv-2001` again."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Resources aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "`Unable to import module 'lambda_function': No module named 'invoice_rules'`.",
+      "cause": "The layer zip doesn't have `python/` at its root, the layer isn't added, or its architecture/runtime doesn't match.",
+      "fix": "Re-zip the `python` folder itself, create a new layer version, and add it to the function."
+    },
+    {
+      "symptom": "Adding the SQS trigger fails with a permissions error.",
+      "cause": "The role lacks `AWSLambdaSQSQueueExecutionRole`, or isn't usable yet.",
+      "fix": "Attach the policy, wait ~10 seconds and add the trigger again."
+    },
+    {
+      "symptom": "The trigger's creation fails with `Queue visibility timeout ... is less than Function timeout`.",
+      "cause": "The queue's visibility timeout is shorter than the function's timeout.",
+      "fix": "Set the queue's **Visibility timeout** to at least 60 seconds, or lower the function timeout."
+    },
+    {
+      "symptom": "Saving the destination fails, or nothing reaches `lab-lambda-failures`.",
+      "cause": "The role can't `sqs:SendMessage` to that queue, or the policy still contains the placeholder.",
+      "fix": "Paste the inline policy again with the exact **Failures queue ARN**."
+    },
+    {
+      "symptom": "The weighted alias never returns version 2.",
+      "cause": "Too few tests, or version 2 was published before the code change was deployed.",
+      "fix": "Run 20 or more tests; check **Versions** → `2` shows `RULES = \"2026-Q3\"`."
+    },
+    {
+      "symptom": "Saving the inline policy fails with a JSON or `Malformed policy` error.",
+      "cause": "The pasted JSON was changed while editing.",
+      "fix": "Paste it again and replace only the placeholder."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Lambda** → `lab-lambda-invoice-processor` → **Configuration** → **Triggers**: select the SQS and SNS triggers and **Delete** them. Then **Functions**: delete `lab-lambda-invoice-processor` (its versions and alias go with it)."
+    },
+    { "text": "**Lambda** → **Layers** → `lab-lambda-rules`: select version 1 and **Delete**." },
+    { "text": "**SNS** → **Topics**: delete `lab-lambda-alerts`." },
+    {
+      "text": "**SQS** → **Queues**: delete `lab-lambda-invoices`, `lab-lambda-invoices-dlq` and `lab-lambda-failures`."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete `/aws/lambda/lab-lambda-invoice-processor`."
+    },
+    { "text": "**IAM** → **Roles**: delete `lab-lambda-processor-role`." },
+    {
+      "text": "Search for `lab-lambda` in Lambda (functions, layers), SQS, SNS, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations, up to 1,769 MB for under a second each",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon SQS",
+      "usage": "A few dozen requests and polls",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon SNS",
+      "usage": "2 publishes",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    },
+    {
+      "service": "Amazon CloudWatch Logs",
+      "usage": "A few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "A CPU-heavy function at 256 MB is slow. What setting do you change, and why can it cost the same?",
+      "answer": "Raise memory: CPU is allocated in proportion to memory, and the shorter duration offsets the higher price per millisecond."
+    },
+    {
+      "question": "One bad message in an SQS batch makes the whole batch retry. How do you retry only that message?",
+      "answer": "Turn on **Report batch item failures** and return `batchItemFailures` with the failed message IDs."
+    },
+    {
+      "question": "How do you send 10% of traffic to a new version and roll back instantly if needed?",
+      "answer": "Publish a version and use a weighted alias (90/10); callers invoke the alias, and rolling back means setting the weight to 0."
+    },
+    {
+      "question": "Where do failed asynchronous invocations go, and what's the difference between a destination and a DLQ?",
+      "answer": "After retries they're dropped unless configured: an on-failure destination receives the event with error details and context; a DLQ (SQS or SNS) receives only the original event."
+    },
+    {
+      "question": "What's the difference between reserved and provisioned concurrency?",
+      "answer": "Reserved concurrency caps and guarantees capacity (0 disables the function); provisioned concurrency keeps initialized instances ready to avoid cold starts and costs extra."
+    }
+  ],
+  "extensions": [
+    "Add the **Lambda Insights** extension layer and look at the function's memory and CPU in CloudWatch.",
+    "Attach the function to a VPC (see the ElastiCache lab) and confirm it then needs a NAT gateway or VPC endpoints to reach SQS.",
+    "Point the SQS trigger at the `live` alias ARN instead of the unqualified function, and add a **maximum concurrency** of 2 to the event source mapping."
+  ]
+}

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import { burstConfetti } from "@/lib/confetti";
 
-import { columnsFor, layoutRoadmap, PADDING, type Edge } from "../layout";
+import { columnsFor, layoutRoadmap, type Edge } from "../layout";
 import { roadmapTally, stageTally, type Milestone } from "../progress";
 import type { Roadmap, RoadmapService } from "../schema";
 import { useRoadmapProgress } from "../use-roadmap-progress";
@@ -16,7 +16,7 @@ import { CanvasToolbar } from "./canvas-toolbar";
 import { celebrationColors, CompletionCelebration } from "./completion-celebration";
 import { OverallProgress } from "./overall-progress";
 import { ProgressUnavailable } from "./progress-unavailable";
-import { ServiceDialog } from "./service-dialog";
+import { ServiceDrawer } from "./service-drawer";
 
 type RoadmapCanvasProps = {
   roadmap: Roadmap;
@@ -26,8 +26,6 @@ type RoadmapCanvasProps = {
 
 type View = { x: number; y: number; zoom: number };
 const TOP_MARGIN = 8;
-/** The badge starts below the progress bar (or notice) pinned over the top of the canvas. */
-const BAR_CLEARANCE = 92;
 /** A small burst for one service; stages and the roadmap get the full one. */
 const SERVICE_BURST = { pieces: 20, reach: 0.45 };
 
@@ -86,9 +84,7 @@ export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
   function fit() {
     const width = viewport.current?.clientWidth ?? layout.width;
     const zoom = fitZoom(width, layout.width);
-    // Below the bar pinned on top; the layout's own top padding counts towards the gap.
-    const y = Math.max(TOP_MARGIN, BAR_CLEARANCE - PADDING * zoom);
-    setView({ x: (width - layout.width * zoom) / 2, y, zoom });
+    setView({ x: (width - layout.width * zoom) / 2, y: TOP_MARGIN, zoom });
   }
 
   // Follow the viewport's width, so a phone gets the narrow tree and turning it re-fits.
@@ -158,133 +154,134 @@ export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
   }, []);
 
   return (
-    <div
-      className="relative min-h-0 flex-1 overflow-clip bg-[radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:22px_22px]"
-      style={themeStyle(roadmap.theme)}
-    >
-      <div
-        ref={viewport}
-        className="absolute inset-0 cursor-grab touch-none overflow-clip overscroll-contain select-none active:cursor-grabbing"
-        onPointerDown={startDrag}
-        onPointerMove={moveDrag}
-        onPointerUp={() => (drag.current = null)}
-        onPointerCancel={() => (drag.current = null)}
-      >
-        <div
-          className="relative origin-top-left"
-          style={{
-            width: layout.width,
-            height: layout.height,
-            transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
-          }}
-        >
-          <svg
-            className="absolute inset-0 overflow-visible"
-            width={layout.width}
-            height={layout.height}
-            aria-hidden
-          >
-            <defs>
-              {/* In canvas units: a straight line has a zero-width box, and a box-relative gradient on it
-                  draws nothing. */}
-              <linearGradient
-                id="spine"
-                gradientUnits="userSpaceOnUse"
-                x1="0"
-                y1="0"
-                x2="0"
-                y2={layout.height}
-              >
-                <stop offset="0%" stopColor="var(--cert-accent)" />
-                <stop offset="100%" stopColor="var(--cert)" stopOpacity="0.5" />
-              </linearGradient>
-            </defs>
-            {/* Spine last, so it runs over the trunks that share its line. */}
-            {[...layout.edges]
-              .sort((a, b) => Number(a.kind === "spine") - Number(b.kind === "spine"))
-              .map((edge) => (
-                <EdgePath key={edge.id} edge={edge} color={edgeColor(edge)} />
-              ))}
-          </svg>
-
-          <BadgeNode
-            roadmap={roadmap}
-            box={layout.badge}
-            isComplete={progress.isLoaded && overall.isComplete}
-          />
-
-          <ol aria-label="Stages in learning order">
-            {layout.stages.map(({ stageId, index, box, isOpen }) => {
-              const stage = roadmap.stages[index];
-              if (!stage) return null;
-              return (
-                <StageNode
-                  key={stageId}
-                  stage={stage}
-                  index={index}
-                  box={box}
-                  isOpen={isOpen}
-                  tally={
-                    progress.isLoaded ? stageTally(roadmap, stageId, progress.explored) : undefined
-                  }
-                  onToggle={() => toggleStage(stageId)}
-                />
-              );
-            })}
-          </ol>
-
-          {layout.services.map(({ serviceId, box }) => {
-            const service = servicesById.get(serviceId);
-            const category = service && roadmap.categories[service.category];
-            if (!service || !category) return null;
-            return (
-              <ServiceNode
-                key={serviceId}
-                service={service}
-                categoryLabel={category.label}
-                categoryColor={category.color}
-                box={box}
-                hasIcon={icons.has(service.icon)}
-                isExplored={progress.explored.has(serviceId)}
-                onOpen={() => setSelected(service)}
-              />
-            );
-          })}
-        </div>
-      </div>
-
+    <div className="flex min-h-0 flex-1 flex-col" style={themeStyle(roadmap.theme)}>
       {progress.isLoaded && <OverallProgress code={roadmap.code} tally={overall} />}
       {isProgressUnavailable && <ProgressUnavailable onRetry={progress.reload} />}
 
-      <CanvasToolbar
-        canOpenAll={closed.size > 0}
-        canCloseAll={closed.size < allStageIds.length}
-        onOpenAll={() => setAllClosed(false)}
-        onCloseAll={() => setAllClosed(true)}
-        onZoomOut={() => zoomBy(-ZOOM_STEP)}
-        onZoomIn={() => zoomBy(ZOOM_STEP)}
-        onFit={fit}
-      />
+      <div className="relative min-h-0 flex-1 overflow-clip bg-[radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:22px_22px]">
+        <div
+          ref={viewport}
+          className="absolute inset-0 cursor-grab touch-none overflow-clip overscroll-contain select-none active:cursor-grabbing"
+          onPointerDown={startDrag}
+          onPointerMove={moveDrag}
+          onPointerUp={() => (drag.current = null)}
+          onPointerCancel={() => (drag.current = null)}
+        >
+          <div
+            className="relative origin-top-left"
+            style={{
+              width: layout.width,
+              height: layout.height,
+              transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+            }}
+          >
+            <svg
+              className="absolute inset-0 overflow-visible"
+              width={layout.width}
+              height={layout.height}
+              aria-hidden
+            >
+              <defs>
+                {/* In canvas units: a straight line has a zero-width box, and a box-relative gradient on it
+                  draws nothing. */}
+                <linearGradient
+                  id="spine"
+                  gradientUnits="userSpaceOnUse"
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2={layout.height}
+                >
+                  <stop offset="0%" stopColor="var(--cert-accent)" />
+                  <stop offset="100%" stopColor="var(--cert)" stopOpacity="0.5" />
+                </linearGradient>
+              </defs>
+              {/* Spine last, so it runs over the trunks that share its line. */}
+              {[...layout.edges]
+                .sort((a, b) => Number(a.kind === "spine") - Number(b.kind === "spine"))
+                .map((edge) => (
+                  <EdgePath key={edge.id} edge={edge} color={edgeColor(edge)} />
+                ))}
+            </svg>
 
-      <ServiceDialog
-        roadmap={roadmap}
-        service={selected}
-        icons={icons}
-        exploredAt={selected ? progress.exploredAt.get(selected.id) : undefined}
-        canTrack={progress.isLoaded}
-        isSaving={selected !== null && progress.pending.has(selected.id)}
-        onToggleExplored={(origin) => {
-          if (!selected) return;
-          burstOrigin.current = origin;
-          void progress.toggle(selected.id);
-        }}
-        onClose={() => setSelected(null)}
-      />
-      <CompletionCelebration
-        roadmap={roadmap}
-        open={isCelebrating}
-        onClose={() => setIsCelebrating(false)}
-      />
+            <BadgeNode
+              roadmap={roadmap}
+              box={layout.badge}
+              isComplete={progress.isLoaded && overall.isComplete}
+            />
+
+            <ol aria-label="Stages in learning order">
+              {layout.stages.map(({ stageId, index, box, isOpen }) => {
+                const stage = roadmap.stages[index];
+                if (!stage) return null;
+                return (
+                  <StageNode
+                    key={stageId}
+                    stage={stage}
+                    index={index}
+                    box={box}
+                    isOpen={isOpen}
+                    tally={
+                      progress.isLoaded
+                        ? stageTally(roadmap, stageId, progress.explored)
+                        : undefined
+                    }
+                    onToggle={() => toggleStage(stageId)}
+                  />
+                );
+              })}
+            </ol>
+
+            {layout.services.map(({ serviceId, box }) => {
+              const service = servicesById.get(serviceId);
+              const category = service && roadmap.categories[service.category];
+              if (!service || !category) return null;
+              return (
+                <ServiceNode
+                  key={serviceId}
+                  service={service}
+                  categoryLabel={category.label}
+                  categoryColor={category.color}
+                  box={box}
+                  hasIcon={icons.has(service.icon)}
+                  isExplored={progress.explored.has(serviceId)}
+                  onOpen={() => setSelected(service)}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        <CanvasToolbar
+          canOpenAll={closed.size > 0}
+          canCloseAll={closed.size < allStageIds.length}
+          onOpenAll={() => setAllClosed(false)}
+          onCloseAll={() => setAllClosed(true)}
+          onZoomOut={() => zoomBy(-ZOOM_STEP)}
+          onZoomIn={() => zoomBy(ZOOM_STEP)}
+          onFit={fit}
+        />
+
+        <ServiceDrawer
+          roadmap={roadmap}
+          service={selected}
+          icons={icons}
+          exploredAt={selected ? progress.exploredAt.get(selected.id) : undefined}
+          canTrack={progress.isLoaded}
+          isSaving={selected !== null && progress.pending.has(selected.id)}
+          onToggleExplored={(origin) => {
+            if (!selected) return;
+            burstOrigin.current = origin;
+            void progress.toggle(selected.id);
+          }}
+          onClose={() => setSelected(null)}
+        />
+        <CompletionCelebration
+          roadmap={roadmap}
+          open={isCelebrating}
+          onClose={() => setIsCelebrating(false)}
+        />
+      </div>
     </div>
   );
 }

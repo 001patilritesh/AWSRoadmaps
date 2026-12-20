@@ -1,0 +1,292 @@
+{
+  "service": "firehose",
+  "title": "Amazon Data Firehose — Stream ticker data into S3 with buffering and a Lambda transformation",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.05 if you clean up the same day (a few MB of demo data)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A small fintech wants a cheap data lake of stock ticks for later analysis, without running any servers. You'll create a Firehose stream that buffers incoming records and writes them to S3 in time-based folders, add a Lambda function that keeps only technology stocks and enriches each record, feed it with the console's demo data, and then break the function to see where failed records go.",
+    "learn": [
+      "Create a Firehose stream with Direct PUT and an S3 destination",
+      "Tune buffering by size and by time, and know what it does to latency and file count",
+      "Transform records with Lambda: Ok, Dropped and ProcessingFailed",
+      "Write newline-delimited JSON with time-based S3 prefixes",
+      "Find failed records in the error output prefix",
+      "Compare Firehose with Kinesis Data Streams"
+    ],
+    "services": [
+      {
+        "name": "Amazon Data Firehose",
+        "role": "The delivery stream: buffering, transformation and S3 delivery"
+      },
+      { "name": "AWS Lambda", "role": "Filters and enriches each record" },
+      { "name": "Amazon S3", "role": "The data lake bucket and the error prefix" },
+      { "name": "Amazon CloudWatch", "role": "Delivery metrics and logs" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/firehose/architecture.png",
+      "alt": "The console's demo data producer sends stock ticks to the Firehose stream, which buffers them, calls the transformation function that keeps technology stocks, and writes files to time-based prefixes in S3; when the function fails, records go to the error prefix."
+    },
+    "nodes": [
+      { "id": "demo", "label": "Demo data\n(stock ticker)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "firehose",
+        "label": "lab-firehose-ticks\n(buffer 1 MiB / 60 s)",
+        "icon": "firehose",
+        "diagramIcon": "aws.analytics.KinesisDataFirehose",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "fn",
+        "label": "lab-firehose-transform",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "s3",
+        "label": "lab-firehose-lake-<account ID>\nticks/YYYY/MM/DD/HH/",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "errors",
+        "label": "Same bucket\nerrors/processing-failed/",
+        "icon": "s3",
+        "diagramIcon": "aws.storage.SimpleStorageServiceS3Bucket",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "demo", "to": "firehose", "label": "PutRecord" },
+      { "from": "firehose", "to": "fn", "label": "Batches to transform" },
+      { "from": "fn", "to": "firehose", "label": "Ok / Dropped" },
+      { "from": "firehose", "to": "s3", "label": "Buffered NDJSON files" },
+      { "from": "firehose", "to": "errors", "label": "Transformation failed", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Firehose, Lambda, S3, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-firehose` or starts with `lab-firehose-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "The demo data keeps sending while its page is open and is billed per GB ingested. Stop it when the tasks say so."
+  ],
+  "tasks": [
+    {
+      "id": "bucket-and-function",
+      "title": "Create the bucket and the transformation function",
+      "goal": "Create the lake bucket and `lab-firehose-transform`, which keeps technology stocks and adds a price band.",
+      "why": "Firehose sends records to the function in batches (base64-encoded). The function must return every `recordId` with a `result`: `Ok` (deliver the new data), `Dropped` (filter it out on purpose) or `ProcessingFailed` (send it to the error output). Adding a newline makes the S3 files newline-delimited JSON, which Athena and Glue read directly.",
+      "steps": [
+        {
+          "text": "Copy your 12-digit **Account ID** from the account menu. Open **S3** → **Create bucket**, **Bucket name** `lab-firehose-lake-ACCOUNT_ID` with your **Account ID**, defaults otherwise → **Create bucket**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Bucket name** — e.g. `lab-firehose-lake-111122223333`."
+          }
+        },
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch**: **Function name** `lab-firehose-transform`, **Runtime** Python 3.14 (or the newest Python 3 listed), **Architecture** `arm64`, default execution role. Replace the code with this and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import base64\nimport json\nimport os\n\n\ndef lambda_handler(event, context):\n    if os.environ.get(\"FAIL\") == \"true\":\n        raise RuntimeError(\"Transformation is broken on purpose\")\n    output = []\n    for record in event[\"records\"]:\n        tick = json.loads(base64.b64decode(record[\"data\"]))\n        if tick.get(\"sector\") != \"TECHNOLOGY\":\n            output.append({\"recordId\": record[\"recordId\"], \"result\": \"Dropped\", \"data\": record[\"data\"]})\n            continue\n        tick[\"band\"] = \"high\" if tick[\"price\"] >= 100 else \"low\"\n        data = base64.b64encode((json.dumps(tick) + \"\\n\").encode()).decode()\n        output.append({\"recordId\": record[\"recordId\"], \"result\": \"Ok\", \"data\": data})\n    print(f\"Kept {sum(r['result'] == 'Ok' for r in output)} of {len(output)} records\")\n    return {\"records\": output}\n"
+          }
+        },
+        {
+          "text": "Choose **Configuration** → **General configuration** → **Edit**, set **Timeout** `1 min 0 sec` and **Save**."
+        }
+      ],
+      "verify": "The bucket exists and `lab-firehose-transform` is deployed with a 1-minute timeout."
+    },
+    {
+      "id": "stream",
+      "title": "Create the Firehose stream",
+      "goal": "Create `lab-firehose-ticks`: Direct PUT to S3, with the transformation, time-based prefixes and a 1 MiB / 60 s buffer.",
+      "why": "Firehose writes a file when the buffer reaches its **size** or its **interval**, whichever comes first: small buffers mean fresher data and many small files; large buffers mean fewer, bigger files that are cheaper to query. Delivery is near real time (seconds to minutes), not real time.",
+      "steps": [
+        { "text": "Open **Amazon Data Firehose** → **Create Firehose stream**." },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            { "field": "Source", "value": "Direct PUT" },
+            { "field": "Destination", "value": "Amazon S3" },
+            { "field": "Firehose stream name", "value": "lab-firehose-ticks" },
+            {
+              "field": "Transform source records with AWS Lambda",
+              "value": "Turn on → lab-firehose-transform, version $LATEST"
+            },
+            { "field": "Buffer size (transformation)", "value": "1 MiB" },
+            { "field": "Buffer interval (transformation)", "value": "60 seconds" },
+            { "field": "Convert record format", "value": "Off" }
+          ]
+        },
+        {
+          "text": "Under **Destination settings**, enter these values, leave the rest as default and choose **Create Firehose stream**.",
+          "fields": [
+            { "field": "S3 bucket", "value": "Your Bucket name" },
+            {
+              "field": "S3 bucket prefix",
+              "value": "ticks/!{timestamp:yyyy}/!{timestamp:MM}/!{timestamp:dd}/!{timestamp:HH}/"
+            },
+            {
+              "field": "S3 bucket error output prefix",
+              "value": "errors/!{firehose:error-output-type}/"
+            },
+            { "field": "Buffer size (S3)", "value": "1 MiB" },
+            { "field": "Buffer interval (S3)", "value": "60 seconds" },
+            { "field": "Service access", "value": "Create or update IAM role" }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "The console creates a role that lets Firehose invoke the function and write to the bucket. Creating the stream takes a minute or two."
+          }
+        }
+      ],
+      "verify": "`lab-firehose-ticks` shows **Status** `Active`, **Source** `Direct PUT`, **Destination** your bucket, and **Data transformation** `Enabled` with `lab-firehose-transform`."
+    },
+    {
+      "id": "demo-data",
+      "title": "Send demo data and find the files",
+      "goal": "Send the console's demo stock ticks for about 2 minutes and look at the files in S3.",
+      "why": "The demo producer calls `PutRecord` with JSON ticks such as `{\"ticker_symbol\": \"QXZ\", \"sector\": \"HEALTHCARE\", \"change\": -0.05, \"price\": 84.51}`. Real producers use the SDK, the Kinesis Agent, CloudWatch Logs subscriptions, or a Kinesis data stream as the source.",
+      "steps": [
+        {
+          "text": "Open `lab-firehose-ticks` → expand **Test with demo data** → **Start sending demo data**. Keep this page open for about 2 minutes, then choose **Stop sending demo data**.",
+          "callout": {
+            "kind": "warning",
+            "text": "Demo data stops only when you choose **Stop sending demo data** or close the page."
+          }
+        },
+        {
+          "text": "Wait another minute for the buffer to flush, then open the bucket and go down `ticks/` → year → month → day → hour."
+        },
+        { "text": "Select a file and choose **Open** (or **Download**) to read its lines." },
+        {
+          "text": "Open the stream's **Monitoring** tab and look at **Incoming records** and **Delivery to Amazon S3 success**, and the function's **Monitor** logs."
+        }
+      ],
+      "verify": "`ticks/YYYY/MM/DD/HH/` holds one or more files named `lab-firehose-ticks-…`. Each line is one JSON tick with `\"sector\": \"TECHNOLOGY\"` and a `band` field; other sectors are absent. The function logs `Kept N of M records` lines."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a failing transformation",
+      "goal": "Make the function fail, send demo data again, and find the records in the error prefix.",
+      "why": "If the function errors or times out, Firehose retries the invocation (3 times by default), then writes the original records to the **error output prefix** with the error, so no data is lost silently. Records marked `ProcessingFailed` by the function go there too.",
+      "steps": [
+        {
+          "text": "In `lab-firehose-transform`, choose **Configuration** → **Environment variables** → **Edit** → add **Key** `FAIL`, **Value** `true` → **Save**."
+        },
+        {
+          "text": "Send demo data again for about 1 minute, stop it, and wait 3–5 minutes for retries to finish."
+        },
+        {
+          "text": "Open the bucket: a new `errors/processing-failed/` prefix appears. Open one file inside its date folders."
+        },
+        {
+          "text": "Repair: delete the `FAIL` variable, send demo data for 30 seconds and confirm new files appear under `ticks/` again."
+        }
+      ],
+      "verify": "Files under `errors/processing-failed/` contain JSON lines with `errorCode` `Lambda.FunctionError`, an `errorMessage` mentioning the function, and the original record in `rawData` (base64). After the repair, new ticks arrive under `ticks/`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Resources aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "No files appear in S3 after several minutes.",
+      "cause": "The buffer hasn't flushed yet, or the stream's role can't write to the bucket.",
+      "fix": "Wait at least the buffer interval plus a minute; check the stream's **Monitoring** for delivery errors and **Destination error logs**."
+    },
+    {
+      "symptom": "Files contain all sectors, unchanged.",
+      "cause": "Data transformation isn't enabled on the stream.",
+      "fix": "Edit the stream, turn on **Transform source records with AWS Lambda** and choose `lab-firehose-transform`."
+    },
+    {
+      "symptom": "Everything goes to `errors/` even without the `FAIL` variable.",
+      "cause": "The function returns records without `recordId`, `result` or `data`, or times out.",
+      "fix": "Deploy the code exactly as given and keep the timeout at 1 minute."
+    },
+    {
+      "symptom": "All lines are glued together in one long line.",
+      "cause": "The function doesn't add a newline after each record.",
+      "fix": "Keep the `+ \"\\n\"` in the code: Firehose concatenates records as they are."
+    },
+    {
+      "symptom": "No `TECHNOLOGY` records at all.",
+      "cause": "Demo data didn't run long enough to include that sector.",
+      "fix": "Send demo data for another minute; the demo rotates through several sectors."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "Make sure demo data is stopped. **Amazon Data Firehose**: select `lab-firehose-ticks` → **Delete** and confirm."
+    },
+    {
+      "text": "**Lambda**: delete `lab-firehose-transform`. **CloudWatch** → **Log groups**: delete `/aws/lambda/lab-firehose-transform` and `/aws/kinesisfirehose/lab-firehose-ticks` if present."
+    },
+    {
+      "text": "**S3**: select your `lab-firehose-lake-` bucket, **Empty** it (type `permanently delete`), then **Delete** it."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete the Firehose role created for the stream (name starts with `KinesisFirehoseServiceRole-lab-firehose`) and the function's role starting with `lab-firehose-transform-role-`, plus their policies created today."
+    },
+    {
+      "text": "Search for `lab-firehose` in Firehose, Lambda, S3, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon Data Firehose",
+      "usage": "A few MB ingested (each record rounded up to 5 KB)",
+      "freeTier": false,
+      "cost": "Under $0.05 ($0.029 per GB)"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon S3",
+      "usage": "A few small files",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "You need records in S3 within about a minute and as few files as possible. How do you set buffering?",
+      "answer": "A buffer interval around 60 seconds and a buffer size large enough not to be reached first; Firehose flushes on whichever limit comes first."
+    },
+    {
+      "question": "A transformation should filter out some records on purpose. What result does the function return for them?",
+      "answer": "`Dropped` (with the same `recordId`); `ProcessingFailed` would send them to the error output instead."
+    },
+    {
+      "question": "Data must reach consumers in under a second and be replayable by several applications. Firehose or Kinesis Data Streams?",
+      "answer": "Kinesis Data Streams: real-time, retained and re-readable by multiple consumers. Firehose is near real time and delivery-only."
+    },
+    {
+      "question": "Analysts want Parquet files in S3 partitioned by customer. What Firehose features do that?",
+      "answer": "Record format conversion (with a Glue table schema) and dynamic partitioning on a field of the record."
+    },
+    {
+      "question": "Where do records go when the transformation function keeps failing?",
+      "answer": "After retries, to the S3 error output prefix (`processing-failed`) with error details and the original data."
+    }
+  ],
+  "extensions": [
+    "Create an Athena table over `ticks/` and query the average price per ticker.",
+    "Turn on **dynamic partitioning** with `ticker_symbol` as a key, so each ticker gets its own prefix.",
+    "Use a Kinesis data stream as the Firehose source instead of Direct PUT, and compare the setup with the Kinesis lab."
+  ]
+}

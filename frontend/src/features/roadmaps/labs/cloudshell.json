@@ -1,0 +1,334 @@
+{
+  "service": "cloudshell",
+  "title": "AWS CloudShell — An on-call workstation in the browser",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.01 if you clean up the same day (CloudShell is free; a few S3 requests)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A delivery company's on-call engineer needs to check data and run small scripts from any laptop, without installing tools or storing access keys. You'll use AWS CloudShell as that workstation: check the preinstalled tools, upload a CSV from your computer, keep a reusable script in the persistent home folder, publish a summary to S3 and download it, then find out by experiment what survives a restart and why each region has its own home folder.",
+    "learn": [
+      "Open CloudShell from the console and know which identity and region it uses",
+      "List the preinstalled tools: AWS CLI, Python, Node.js, git, jq and the AWS SAM CLI",
+      "Keep scripts and settings in the persistent home folder (1 GB per region)",
+      "Move files between your computer and CloudShell with Upload file and Download file",
+      "Know what is lost on restart: files outside home, shell variables, running processes",
+      "Use tabs, split panes and restart from the Actions menu"
+    ],
+    "services": [
+      { "name": "AWS CloudShell", "role": "The browser-based shell with a persistent home folder" },
+      {
+        "name": "AWS CLI v2",
+        "role": "Preinstalled; already signed in with your console credentials"
+      },
+      { "name": "Amazon S3", "role": "Where the script publishes its daily summary" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/cloudshell/architecture.png",
+      "alt": "You open CloudShell from the console and upload a CSV; a script kept in the persistent home folder summarises it, copies the summary to S3 and you download it; files in /tmp are lost on restart."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(browser, deliveries.csv)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "cloudshell",
+        "label": "AWS CloudShell\n(us-east-1)",
+        "icon": "cloudshell",
+        "diagramIcon": "aws.devtools.Cloudshell",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "home",
+        "label": "/home/cloudshell-user\n(1 GB, persistent)",
+        "icon": "ebs",
+        "diagramIcon": "aws.storage.ElasticBlockStoreEBSVolume",
+        "group": ["AWS Cloud — us-east-1", "CloudShell environment"]
+      },
+      {
+        "id": "tmp",
+        "label": "/tmp and the rest\n(lost on restart)",
+        "diagramIcon": "aws.general.Disk",
+        "group": ["AWS Cloud — us-east-1", "CloudShell environment"]
+      },
+      {
+        "id": "s3",
+        "label": "lab-cloudshell-<account ID>\nsummaries/",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "cloudshell", "label": "Open + Upload file" },
+      { "from": "cloudshell", "to": "home", "label": "Script and CSV kept in $HOME" },
+      { "from": "cloudshell", "to": "s3", "label": "aws s3 cp summary" },
+      { "from": "cloudshell", "to": "learner", "label": "Download file" },
+      { "from": "tmp", "to": "cloudshell", "label": "Gone after Restart", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (not the root user). CloudShell runs with the permissions of whoever is signed in to the console.",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. CloudShell opens in the region you've selected.",
+    "This lab is about CloudShell, so you'll type commands, but only in the CloudShell terminal inside the console. Nothing is installed on your computer.",
+    "Every resource in this lab is named `lab-cloudshell` or starts with `lab-cloudshell-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "open-and-explore",
+      "title": "Open CloudShell and explore what's installed",
+      "goal": "Open CloudShell, check your identity, region, disk and the preinstalled tools.",
+      "why": "CloudShell is a small Amazon Linux environment that AWS starts for you, per region, already signed in as your console identity. You get the AWS CLI, SDK runtimes and common tools without installing anything or storing access keys.",
+      "steps": [
+        {
+          "text": "In the console's bottom bar (or top navigation), choose the **CloudShell** icon, a square with `>_`. Wait for the prompt `[cloudshell-user@ip-... ~]$`; the first start in a region takes about a minute."
+        },
+        {
+          "text": "Run these commands.",
+          "code": {
+            "language": "bash",
+            "title": "Who and where",
+            "content": "whoami\necho $HOME\necho $AWS_REGION\naws sts get-caller-identity --query Arn --output text\ndf -h $HOME"
+          }
+        },
+        {
+          "text": "Check the preinstalled tools.",
+          "code": {
+            "language": "bash",
+            "title": "Tools",
+            "content": "aws --version\npython3 --version\nnode --version\ngit --version\njq --version\nsam --version"
+          }
+        },
+        {
+          "text": "Choose **Actions** → **Tabs layout** → **Split into columns**. A second shell opens on the right, in the same environment. Run `ls ~` in it, then close it with the **x** on its tab.",
+          "callout": {
+            "kind": "tip",
+            "text": "You can also open more tabs with **+**. All tabs in a region share one environment and one home folder."
+          }
+        }
+      ],
+      "verify": "`whoami` prints `cloudshell-user`, `$HOME` is `/home/cloudshell-user`, the region is `us-east-1`, the ARN is your console identity, `df` shows a home volume of about 1 GB, and every tool prints a version."
+    },
+    {
+      "id": "upload-and-script",
+      "title": "Upload a CSV and keep a script in your home folder",
+      "goal": "Upload `deliveries.csv` from your computer and summarise it with a script saved in `~/bin`.",
+      "why": "Only `$HOME` is kept between sessions, so that's where reusable scripts, dotfiles and data belong. A script in `~/bin` is on your `PATH` next time too.",
+      "steps": [
+        {
+          "text": "On your computer, create a file named `deliveries.csv` with this content.",
+          "code": {
+            "language": "text",
+            "title": "deliveries.csv",
+            "content": "route,driver,parcels,late\nnorth,amira,42,1\nsouth,ben,37,0\neast,chen,51,3\nwest,dana,29,0"
+          }
+        },
+        {
+          "text": "In CloudShell, choose **Actions** → **Upload file**, choose **Select file**, pick `deliveries.csv` and choose **Upload**. It lands in `/home/cloudshell-user`."
+        },
+        {
+          "text": "Create the summary script and run it.",
+          "code": {
+            "language": "bash",
+            "title": "~/bin/lab-cloudshell-summary.sh",
+            "content": "mkdir -p ~/bin ~/reports\ncat > ~/bin/lab-cloudshell-summary.sh <<'EOF'\n#!/usr/bin/env bash\n# Summarise a deliveries CSV: total parcels and late deliveries per day.\nset -euo pipefail\ninput=\"$1\"\nout=\"${2:-$HOME/reports/summary-$(date +%F).txt}\"\nawk -F, 'NR > 1 { parcels += $3; late += $4; routes++ }\n  END { printf \"routes=%d parcels=%d late=%d\\n\", routes, parcels, late }' \"$input\" > \"$out\"\necho \"Wrote $out\"\nEOF\nchmod +x ~/bin/lab-cloudshell-summary.sh\nlab-cloudshell-summary.sh ~/deliveries.csv\ncat ~/reports/summary-*.txt"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "If `lab-cloudshell-summary.sh` isn't found, run `source ~/.bash_profile` or call it as `~/bin/lab-cloudshell-summary.sh`."
+          }
+        }
+      ],
+      "verify": "The script prints `Wrote /home/cloudshell-user/reports/summary-YYYY-MM-DD.txt` and the file contains `routes=4 parcels=159 late=4`."
+    },
+    {
+      "id": "publish-and-download",
+      "title": "Publish the summary to S3 and download it",
+      "goal": "Create a bucket, copy the summary to it with the preinstalled CLI, and download the file to your computer.",
+      "why": "CloudShell's CLI uses your console identity's temporary credentials, so commands work with exactly your permissions and nothing is stored. **Download file** is the quick way to get a result to your laptop.",
+      "steps": [
+        {
+          "text": "Create the bucket and copy the summary into it.",
+          "code": {
+            "language": "bash",
+            "title": "Publish",
+            "content": "BUCKET=lab-cloudshell-$(aws sts get-caller-identity --query Account --output text)\necho \"export BUCKET=$BUCKET\" >> ~/.bashrc\naws s3 mb s3://$BUCKET\naws s3 cp ~/reports/ s3://$BUCKET/summaries/ --recursive\naws s3 ls s3://$BUCKET/summaries/"
+          },
+          "callout": {
+            "kind": "note",
+            "text": "**Bucket name** — `lab-cloudshell-` followed by your account ID; `echo $BUCKET` prints it."
+          }
+        },
+        {
+          "text": "Run `ls ~/reports` and copy the file name. Choose **Actions** → **Download file**, enter the full path `/home/cloudshell-user/reports/` followed by that file name, and choose **Download**."
+        },
+        {
+          "text": "In the console, open **S3** → your **Bucket name** → `summaries/`. The summary file is there too."
+        }
+      ],
+      "verify": "`aws s3 ls` lists the summary under `summaries/`, the same file appears in the S3 console, and your browser saved a copy containing `routes=4 parcels=159 late=4`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: restart and lose what's outside home",
+      "goal": "Leave work in `/tmp`, a shell variable and a running process, restart CloudShell and see what's gone.",
+      "why": "CloudShell's compute is temporary: a restart, or about 20–30 minutes without keyboard input, ends the session and starts a fresh environment. Only `$HOME` is kept, and it is deleted if you don't use CloudShell in that region for 120 days. Anything important also belongs in S3 or git.",
+      "steps": [
+        {
+          "text": "Write the summary somewhere temporary, set a variable and start a background process.",
+          "code": {
+            "language": "bash",
+            "title": "Leave work outside home",
+            "content": "lab-cloudshell-summary.sh ~/deliveries.csv /tmp/summary-tmp.txt\nexport LAB_TICKET=OPS-42\necho 'alias today=\"cat ~/reports/summary-$(date +%F).txt\"' >> ~/.bashrc\nsleep 3600 &\nls /tmp/summary-tmp.txt; echo $LAB_TICKET; jobs"
+          }
+        },
+        {
+          "text": "Choose **Actions** → **Restart**, then **Restart** in the dialog. Wait for the prompt."
+        },
+        {
+          "text": "Check what survived.",
+          "code": {
+            "language": "bash",
+            "title": "After restart",
+            "content": "ls /tmp/summary-tmp.txt\necho \"ticket=[$LAB_TICKET] bucket=[$BUCKET]\"\njobs\nls ~/bin ~/reports ~/deliveries.csv\ntoday"
+          }
+        },
+        {
+          "text": "Try **Actions** → **Download file** with `/tmp/summary-tmp.txt`. It fails because the file no longer exists. The fix is the habit: write anything you want to keep under `$HOME`, and put settings in `~/.bashrc` as you did for `BUCKET` and the `today` alias."
+        }
+      ],
+      "verify": "After the restart `/tmp/summary-tmp.txt` is missing, `ticket=[]` is empty, `jobs` shows nothing, while `bucket=[lab-cloudshell-...]`, `~/bin`, `~/reports`, `deliveries.csv` and the `today` alias still work because they live in the home folder."
+    },
+    {
+      "id": "per-region",
+      "title": "See that each region has its own home folder",
+      "goal": "Open CloudShell in another region and confirm its home folder is separate.",
+      "why": "CloudShell keeps one environment and one 1 GB home per region. A script saved while working in `us-east-1` isn't there when you open CloudShell from `us-west-2`, and the CLI there defaults to `us-west-2`.",
+      "steps": [
+        {
+          "text": "In the region selector at the top right, choose **US West (Oregon)**. The CloudShell panel reconnects to a new environment for that region; wait for the prompt."
+        },
+        {
+          "text": "Run these commands.",
+          "code": {
+            "language": "bash",
+            "title": "In us-west-2",
+            "content": "echo $AWS_REGION\nls ~\naws s3 ls | grep lab-cloudshell"
+          }
+        },
+        {
+          "text": "Notice `ls ~` shows none of your files, but the bucket is still listed: S3 bucket names are global, and your permissions are the same in every region."
+        },
+        {
+          "text": "Delete this region's home folder: **Actions** → **Delete**, type `delete` and choose **Delete**. Then switch the region back to **US East (N. Virginia)**.",
+          "callout": {
+            "kind": "warning",
+            "text": "**Delete** removes the home folder of the current region only, permanently. Make sure the region selector shows **US West (Oregon)** before you confirm."
+          }
+        }
+      ],
+      "verify": "In `us-west-2`, `$AWS_REGION` is `us-west-2` and `ls ~` is empty while the bucket is listed. Back in `us-east-1`, `ls ~/bin` still shows `lab-cloudshell-summary.sh`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Your files aren't in `~` when you open CloudShell.",
+      "cause": "The console is in another region; each region has its own home folder.",
+      "fix": "Select **US East (N. Virginia)** in the region selector and reopen CloudShell."
+    },
+    {
+      "symptom": "CloudShell says `Unable to start the environment` or the icon is missing.",
+      "cause": "CloudShell isn't available in the selected region, or your identity lacks the `cloudshell:*` permissions (an administrator has them).",
+      "fix": "Switch to **US East (N. Virginia)**; if it persists, ask for the `AWSCloudShellFullAccess` managed policy."
+    },
+    {
+      "symptom": "An `aws` command fails with `AccessDenied`.",
+      "cause": "CloudShell has exactly your console identity's permissions; that identity can't do this action.",
+      "fix": "Run `aws sts get-caller-identity` to confirm who you are, then add the permission to that user or role in IAM."
+    },
+    {
+      "symptom": "`lab-cloudshell-summary.sh: command not found`.",
+      "cause": "`~/bin` was created after the shell started, so it isn't on `PATH` yet.",
+      "fix": "Run `source ~/.bash_profile` or use the full path `~/bin/lab-cloudshell-summary.sh`."
+    },
+    {
+      "symptom": "The session shows `Session closed` or stops responding.",
+      "cause": "About 20–30 minutes without keyboard input end the session.",
+      "fix": "Choose **Actions** → **Restart** (or reopen CloudShell) and run `source ~/.bashrc` to restore your saved variables."
+    },
+    {
+      "symptom": "**Download file** fails with `File not found`.",
+      "cause": "The path is wrong (it must be absolute) or the file was outside `$HOME` and lost on restart.",
+      "fix": "Run `ls -l /home/cloudshell-user/reports` and paste the exact path."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "In CloudShell in **US East (N. Virginia)**, delete the bucket with its contents.",
+      "code": {
+        "language": "bash",
+        "title": "Delete the bucket",
+        "content": "source ~/.bashrc\naws s3 rb s3://$BUCKET --force"
+      }
+    },
+    {
+      "text": "Remove the lab files and the lines the lab added to `~/.bashrc`.",
+      "code": {
+        "language": "bash",
+        "title": "Clean the home folder",
+        "content": "rm -rf ~/bin/lab-cloudshell-summary.sh ~/reports ~/deliveries.csv\nsed -i '/BUCKET=lab-cloudshell-/d; /alias today=/d' ~/.bashrc"
+      },
+      "callout": {
+        "kind": "tip",
+        "text": "If you don't use CloudShell for anything else, **Actions** → **Delete** removes the whole home folder for this region instead."
+      }
+    },
+    {
+      "text": "Confirm the **US West (Oregon)** home folder was deleted in the last task (opening CloudShell there shows an empty `~`)."
+    },
+    {
+      "text": "Search for `lab-cloudshell` in S3 to confirm nothing is left. Delete the downloaded summary and `deliveries.csv` from your computer if you don't need them."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS CloudShell",
+      "usage": "About an hour in 2 regions, 1 GB home folder each",
+      "freeTier": true,
+      "cost": "$0.00 — CloudShell and its storage are free"
+    },
+    {
+      "service": "Amazon S3",
+      "usage": "1 tiny object, a few requests",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "What does CloudShell keep between sessions, and for how long?",
+      "answer": "Only the home folder, `/home/cloudshell-user`, up to 1 GB per region; it is deleted after 120 days without using CloudShell in that region."
+    },
+    {
+      "question": "Which credentials does the AWS CLI in CloudShell use?",
+      "answer": "Temporary credentials for the identity signed in to the console, provided by CloudShell; no access keys are stored."
+    },
+    {
+      "question": "You saved a script in CloudShell while in `eu-west-1`. Why can't you find it from `us-east-1`?",
+      "answer": "Each region has its own CloudShell environment and home folder."
+    },
+    {
+      "question": "A teammate asks you to run a quick `aws dynamodb scan` but you're on a borrowed laptop with no tools. What's the safest option?",
+      "answer": "Open CloudShell from the console: the CLI is preinstalled and signed in, and no keys touch the laptop."
+    }
+  ],
+  "extensions": [
+    "Put `~/bin` under version control with `git init` and push it to a private repository, so your scripts outlive the 120-day limit.",
+    "Create a CloudShell **VPC environment** (in **Actions** → **Create VPC environment**) in a private subnet and reach a resource that has no public endpoint.",
+    "Write a `~/.bashrc` function that runs the summary, uploads it to S3 and prints a presigned URL with `aws s3 presign` valid for one hour."
+  ]
+}

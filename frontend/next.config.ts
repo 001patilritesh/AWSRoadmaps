@@ -7,7 +7,7 @@ import type { NextConfig } from "next";
 //   src/app/api/auth/*, which keep tokens in cookies. Only its signed-in resources
 //   (/users, /auth/sessions, /auth/password/change) are rewritten.
 const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL ?? "http://127.0.0.1:8101";
-// Each user's learning progress and activity (ADR 0011).
+// Each user's learning progress and activity (ADR 0011) and lab notes (ADR 0012).
 const ROADMAPS_SERVICE_URL = process.env.ROADMAPS_SERVICE_URL ?? "http://127.0.0.1:8103";
 
 const nextConfig: NextConfig = {
@@ -31,6 +31,11 @@ const nextConfig: NextConfig = {
         destination: `${ROADMAPS_SERVICE_URL}/api/v1/progress/:path*`,
       },
       { source: "/api/v1/activity", destination: `${ROADMAPS_SERVICE_URL}/api/v1/activity` },
+      // Each user's own copy of a lab guide (ADR 0012).
+      {
+        source: "/api/v1/lab-notes/:path*",
+        destination: `${ROADMAPS_SERVICE_URL}/api/v1/lab-notes/:path*`,
+      },
       { source: "/api/v1/users/:path*", destination: `${AUTH_SERVICE_URL}/api/v1/users/:path*` },
       // Signed-in account APIs on the auth service (Bearer-protected, no tokens in responses).
       { source: "/api/v1/auth/sessions", destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions` },

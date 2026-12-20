@@ -1,6 +1,6 @@
 # 0009. Pink theme and a top navbar
 
-- **Status:** Accepted (2026-12-19)
+- **Status:** Accepted (2026-12-19); colors changed by [0013](0013-dark-yellow-theme.md)
 - **Date:** 2026-12-19
 - **Changes:** [0006](0006-green-apple-style-theme.md) (colors only; tokens and the skin stylesheet stay)
 

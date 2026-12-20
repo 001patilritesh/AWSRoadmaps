@@ -1,0 +1,347 @@
+{
+  "service": "glacier",
+  "title": "Amazon S3 Glacier — Archive storage classes, restores and lifecycle transitions",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.05 if you clean up the same day (one Expedited restore of a tiny file)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A law firm must keep old case files for years but rarely opens them. You'll store files in the three Glacier storage classes, see which ones open instantly and which need a restore, restore one in minutes with the Expedited tier and get an email when it's ready, and add a lifecycle rule that archives new case files automatically as they age.",
+    "learn": [
+      "Compare S3 Glacier Instant Retrieval, Flexible Retrieval and Deep Archive",
+      "Know the retrieval tiers and times: Expedited, Standard, Bulk",
+      "Restore an archived object and know that the restored copy is temporary",
+      "Get notified of restores with S3 event notifications and Amazon SNS",
+      "Archive objects automatically with lifecycle transitions",
+      "Account for minimum storage durations and minimum object sizes"
+    ],
+    "services": [
+      {
+        "name": "Amazon S3 Glacier storage classes",
+        "role": "Instant Retrieval, Flexible Retrieval and Deep Archive in one S3 bucket"
+      },
+      {
+        "name": "Amazon S3",
+        "role": "The bucket, restores, event notifications and lifecycle rule"
+      },
+      { "name": "Amazon SNS", "role": "Emails you when a restore starts and completes" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/glacier/architecture.png",
+      "alt": "You upload case files into three Glacier storage classes of one bucket; you restore the Flexible Retrieval file with the Expedited tier and S3 sends restore events to an SNS topic that emails you; downloading Deep Archive without a restore is refused; a lifecycle rule moves new files to Glacier over time."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(browser + email)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "bucket",
+        "label": "lab-glacier-archive-<account ID>\n(lifecycle: cases/)",
+        "icon": "s3",
+        "diagramIcon": "aws.storage.SimpleStorageServiceS3Bucket",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "instant",
+        "label": "Glacier Instant Retrieval\ncontract-2022.txt",
+        "icon": "glacier",
+        "diagramIcon": "aws.storage.S3Glacier",
+        "group": ["AWS Cloud — us-east-1", "Storage classes"]
+      },
+      {
+        "id": "flexible",
+        "label": "Glacier Flexible Retrieval\ncase-2016.txt",
+        "icon": "glacier",
+        "diagramIcon": "aws.storage.S3GlacierArchive",
+        "group": ["AWS Cloud — us-east-1", "Storage classes"]
+      },
+      {
+        "id": "deep",
+        "label": "Glacier Deep Archive\ncase-2006.txt",
+        "icon": "glacier",
+        "diagramIcon": "aws.storage.S3GlacierVault",
+        "group": ["AWS Cloud — us-east-1", "Storage classes"]
+      },
+      {
+        "id": "sns",
+        "label": "lab-glacier-restores",
+        "icon": "sns",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "bucket", "label": "Upload, open, restore" },
+      { "from": "bucket", "to": "instant", "label": "Read in milliseconds" },
+      { "from": "bucket", "to": "flexible", "label": "Expedited restore (1–5 min)" },
+      { "from": "bucket", "to": "deep", "label": "Bulk restore (up to 48 h)" },
+      { "from": "bucket", "to": "sns", "label": "ObjectRestore events" },
+      { "from": "sns", "to": "learner", "label": "Email", "kind": "logs" },
+      {
+        "from": "deep",
+        "to": "learner",
+        "label": "Download refused until restored",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to S3 and SNS).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "An email address you can read during the lab, for the restore notifications.",
+    "Three small text files on your computer: `contract-2022.txt` (`Signed contract, client A`), `case-2016.txt` (`Case file 2016, closed`) and `case-2006.txt` (`Case file 2006, closed`).",
+    "Every resource in this lab is named `lab-glacier` or starts with `lab-glacier-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "notifications",
+      "title": "Create the bucket and the SNS topic",
+      "goal": "Create the archive bucket and an SNS topic that emails you and accepts messages from that bucket.",
+      "why": "Restores from Flexible Retrieval and Deep Archive take minutes to days, so applications don't poll: S3 emits `s3:ObjectRestore:Post` when a restore starts and `s3:ObjectRestore:Completed` when the copy is ready. SNS needs a topic policy that lets S3 publish to it.",
+      "steps": [
+        {
+          "text": "Copy your 12-digit **Account ID** from the account menu at the top right. Open **S3** → **Create bucket**, enter **Bucket name** `lab-glacier-archive-ACCOUNT_ID` with your **Account ID**, leave all other settings as default and choose **Create bucket**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Account ID** and **Bucket name** — e.g. `111122223333` and `lab-glacier-archive-111122223333`."
+          }
+        },
+        {
+          "text": "Open **SNS** → **Topics** → **Create topic**. Choose **Type** `Standard`, **Name** `lab-glacier-restores`, and choose **Create topic**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Topic ARN** — e.g. `arn:aws:sns:us-east-1:111122223333:lab-glacier-restores`."
+          }
+        },
+        {
+          "text": "On the topic, choose **Create subscription**: **Protocol** `Email`, **Endpoint** your email address, **Create subscription**. Open the email from AWS Notifications and choose **Confirm subscription**."
+        },
+        {
+          "text": "On the topic, choose **Edit** → **Access policy**, replace the whole policy with this one, replace the three placeholders with your **Topic ARN**, **Bucket name** and **Account ID**, and choose **Save changes**.",
+          "code": {
+            "language": "json",
+            "title": "Topic access policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"AllowS3ToPublish\",\n      \"Effect\": \"Allow\",\n      \"Principal\": { \"Service\": \"s3.amazonaws.com\" },\n      \"Action\": \"SNS:Publish\",\n      \"Resource\": \"REPLACE_WITH_TOPIC_ARN\",\n      \"Condition\": {\n        \"ArnLike\": { \"aws:SourceArn\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME\" },\n        \"StringEquals\": { \"aws:SourceAccount\": \"REPLACE_WITH_ACCOUNT_ID\" }\n      }\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Back in **S3**, open the bucket → **Properties** → **Event notifications** → **Create event notification**. Enter **Event name** `lab-glacier-restore-events`, select **Restore object events** (both **Restore initiated** and **Restore completed**), choose **Destination** `SNS topic` → `lab-glacier-restores`, and choose **Save changes**."
+        }
+      ],
+      "verify": "The subscription shows **Status** `Confirmed`; the bucket's **Event notifications** lists `lab-glacier-restore-events` with the restore event types and the SNS destination. You may also get an `s3:TestEvent` email: that's S3 checking the topic."
+    },
+    {
+      "id": "upload-classes",
+      "title": "Upload a file into each Glacier class",
+      "goal": "Put `contract-2022.txt` in Glacier Instant Retrieval, `case-2016.txt` in Flexible Retrieval and `case-2006.txt` in Deep Archive.",
+      "why": "All three are S3 storage classes, chosen per object. **Instant Retrieval**: millisecond reads, for data opened about once a quarter. **Flexible Retrieval**: restore first, minutes to hours. **Deep Archive**: the cheapest storage in AWS, restore within 12–48 hours. Minimum storage durations are 90, 90 and 180 days: deleting earlier is billed as if kept that long.",
+      "steps": [
+        {
+          "text": "In the bucket choose **Create folder**, name it `cases` and create it. Open `cases/`, choose **Upload** → **Add files** and pick `contract-2022.txt`."
+        },
+        {
+          "text": "Expand **Properties**, choose **Storage class** `Glacier Instant Retrieval` and choose **Upload**.",
+          "callout": {
+            "kind": "tip",
+            "text": "The console may show a note about minimum storage duration and object size charges. That's expected for archive classes."
+          }
+        },
+        {
+          "text": "Upload `case-2016.txt` to `cases/` the same way with **Storage class** `Glacier Flexible Retrieval (formerly Glacier)`."
+        },
+        {
+          "text": "Upload `case-2006.txt` to `cases/` with **Storage class** `Glacier Deep Archive`."
+        }
+      ],
+      "verify": "In `cases/`, the **Storage class** column shows `Glacier Instant Retrieval`, `Glacier Flexible Retrieval` and `Glacier Deep Archive` for the three files."
+    },
+    {
+      "id": "try-reading",
+      "title": "Try to read each file",
+      "goal": "Open each file and see which classes need a restore.",
+      "why": "Flexible Retrieval and Deep Archive objects are archived: their data isn't online. A `GET` fails with `InvalidObjectState` until you restore a temporary copy. Instant Retrieval stays online, at a higher retrieval price per GB.",
+      "steps": [
+        { "text": "Select `contract-2022.txt` and choose **Open**. The text opens at once." },
+        {
+          "text": "Select `case-2016.txt` and look at **Open** and **Download**: they're unavailable, or the console says the object is in an archive storage class and must be restored first."
+        },
+        { "text": "Do the same for `case-2006.txt`." }
+      ],
+      "verify": "Only `contract-2022.txt` can be opened. The other two show that they must be restored before they can be downloaded."
+    },
+    {
+      "id": "expedited-restore",
+      "title": "Restore the Flexible Retrieval file in minutes",
+      "goal": "Restore `case-2016.txt` for 1 day with the Expedited tier and get the email when it's ready.",
+      "why": "A restore makes a temporary copy (in Standard pricing) for the days you ask; the object itself stays in its archive class. Flexible Retrieval tiers: **Expedited** 1–5 minutes, **Standard** 3–5 hours, **Bulk** 5–12 hours (free for this class). Expedited costs more per GB and per request and, without provisioned capacity, can be refused when demand is high.",
+      "steps": [
+        {
+          "text": "Select `case-2016.txt` → **Actions** (or **Object actions**) → **Initiate restore**. Enter **Number of days that the restored copy is available** `1`, choose **Retrieval tier** `Expedited retrieval` and choose **Initiate restore**."
+        },
+        {
+          "text": "Check your email: a message from `lab-glacier-restores` contains `ObjectRestore:Post` for `cases/case-2016.txt`."
+        },
+        {
+          "text": "Wait 1–5 minutes for a second email with `ObjectRestore:Completed`. Then open the object: under **Properties**, **Restoration status** shows `Completed` and a **Restoration expiry date** about a day away."
+        },
+        { "text": "Choose **Open** or **Download**. The file opens." }
+      ],
+      "verify": "You received both emails, the object page shows restoration `Completed` with an expiry date, its **Storage class** still says `Glacier Flexible Retrieval`, and the text `Case file 2016, closed` opens."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: rush the Deep Archive file",
+      "goal": "Look for Expedited on the Deep Archive file, start a Bulk restore and see the download still refused.",
+      "why": "Deep Archive offers only **Standard** (within 12 hours) and **Bulk** (within 48 hours). An application that needs data in minutes must not put it in Deep Archive. Until the restore completes, reads keep failing.",
+      "steps": [
+        {
+          "text": "Select `case-2006.txt` → **Initiate restore**. Open **Retrieval tier**: only `Standard retrieval` and `Bulk retrieval` are offered, no Expedited."
+        },
+        {
+          "text": "Enter **Number of days** `1`, choose `Bulk retrieval` and choose **Initiate restore**. You receive the `ObjectRestore:Post` email."
+        },
+        {
+          "text": "Open the object page: **Restoration status** is `In progress`. **Open** and **Download** are still unavailable. Choose **Initiate restore** again: S3 reports that a restore is already in progress."
+        }
+      ],
+      "verify": "No Expedited tier for Deep Archive; the Bulk restore shows `In progress` and the file can't be downloaded. (It would complete within 48 hours; you'll delete it in **Cleanup** instead.)"
+    },
+    {
+      "id": "lifecycle",
+      "title": "Archive new case files automatically",
+      "goal": "Add a lifecycle rule that moves `cases/` objects to Glacier Instant Retrieval at 90 days and Deep Archive at 365 days.",
+      "why": "Nobody chooses storage classes by hand at scale: lifecycle rules do it as objects age. A transition must respect each class's minimum (for example 30 days in Standard before Standard-IA) and moves only in the cheaper direction; small objects cost more per object in archive classes, so S3 skips objects under 128 KB by default.",
+      "steps": [
+        { "text": "Open the bucket → **Management** → **Create lifecycle rule**." },
+        {
+          "text": "Enter these values and choose **Create rule**.",
+          "fields": [
+            { "field": "Lifecycle rule name", "value": "lab-glacier-age-cases" },
+            {
+              "field": "Choose a rule scope",
+              "value": "Limit the scope of this rule using one or more filters"
+            },
+            { "field": "Prefix", "value": "cases/" },
+            {
+              "field": "Lifecycle rule actions",
+              "value": "Transition current versions of objects between storage classes"
+            },
+            {
+              "field": "Transition 1",
+              "value": "Glacier Instant Retrieval — 90 days after object creation"
+            },
+            {
+              "field": "Transition 2",
+              "value": "Glacier Deep Archive — 365 days after object creation"
+            }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "If the console asks you to acknowledge transition costs for small objects, select the checkbox."
+          }
+        }
+      ],
+      "verify": "**Lifecycle rules** lists `lab-glacier-age-cases` `Enabled`; its timeline shows day 0 upload, day 90 Glacier Instant Retrieval, day 365 Glacier Deep Archive."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The bucket or topic isn't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Saving the event notification fails with `Unable to validate the following destination configurations`.",
+      "cause": "The topic's access policy doesn't let S3 publish, or a placeholder is still in it.",
+      "fix": "Paste the topic policy again with your exact **Topic ARN**, **Bucket name** and **Account ID**, save, then save the notification again."
+    },
+    {
+      "symptom": "Saving the topic policy fails with `Invalid parameter: Policy` or a JSON error.",
+      "cause": "The pasted JSON was changed while editing.",
+      "fix": "Paste it again and replace only the three `REPLACE_WITH_...` values, keeping the quotes."
+    },
+    {
+      "symptom": "No email arrives.",
+      "cause": "The subscription isn't confirmed, or the email went to spam.",
+      "fix": "Check the subscription's **Status** is `Confirmed`; search your mailbox, including spam, for `AWS Notifications`."
+    },
+    {
+      "symptom": "The Expedited restore fails with `GlacierExpeditedRetrievalNotAvailable`.",
+      "cause": "Expedited capacity is limited without provisioned capacity and can be refused when demand is high.",
+      "fix": "Wait a few minutes and try again, or use `Standard retrieval` (3–5 hours) and check back later."
+    },
+    {
+      "symptom": "The storage class options are missing when uploading.",
+      "cause": "The **Properties** section of the upload page is collapsed.",
+      "fix": "Expand **Properties** on the upload page before choosing **Upload**."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**S3**: select your `lab-glacier-archive-` bucket, choose **Empty**, type `permanently delete` and confirm; then **Delete**, type the bucket name and confirm (the notification and lifecycle rule go with it).",
+      "callout": {
+        "kind": "warning",
+        "text": "Deleting archive objects early is billed for the rest of their minimum duration (90 or 180 days). For these few-byte files that's a fraction of a cent."
+      }
+    },
+    {
+      "text": "**SNS** → **Topics**: select `lab-glacier-restores`, choose **Delete**, type `delete me` and confirm. Then **Subscriptions**: delete the email subscription if it's still listed."
+    },
+    {
+      "text": "Search for `lab-glacier` in S3 and SNS to confirm nothing is left. If the Deep Archive restore email arrives later, you can ignore it."
+    }
+  ],
+  "cost": [
+    {
+      "service": "S3 Glacier storage (all three classes)",
+      "usage": "3 tiny objects, billed as at least 128 KB (Instant) or plus 40 KB overhead (Flexible, Deep) for their minimum duration",
+      "freeTier": false,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "Expedited restore",
+      "usage": "1 request, a few bytes",
+      "freeTier": false,
+      "cost": "About $0.01 ($10 per 1,000 requests)"
+    },
+    {
+      "service": "Bulk restore (Deep Archive)",
+      "usage": "1 request",
+      "freeTier": false,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "Amazon SNS",
+      "usage": "A few email notifications",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Medical images are rarely read, but when they are, they're needed within milliseconds. Which storage class?",
+      "answer": "S3 Glacier Instant Retrieval."
+    },
+    {
+      "question": "Which retrieval tier restores a Glacier Flexible Retrieval object in 1–5 minutes, and which is free?",
+      "answer": "Expedited takes 1–5 minutes; Bulk (5–12 hours) is free for Flexible Retrieval."
+    },
+    {
+      "question": "What is the cheapest storage class, and the fastest way to get data back from it?",
+      "answer": "S3 Glacier Deep Archive; its fastest tier is Standard, within 12 hours (Bulk takes up to 48 hours)."
+    },
+    {
+      "question": "After a restore completes, what storage class is the object in, and what happens when the restore days run out?",
+      "answer": "It stays in its archive class; the temporary restored copy is removed after the number of days you chose."
+    },
+    {
+      "question": "You delete a Deep Archive object after 30 days. How is it billed?",
+      "answer": "As if it had been stored 180 days: the remaining 150 days are charged as an early deletion fee."
+    }
+  ],
+  "extensions": [
+    "Use **S3 Batch Operations** to restore every object under `cases/` with one job and a CSV manifest.",
+    "Turn on **S3 Intelligent-Tiering** with the optional Archive Access and Deep Archive Access tiers for a `scans/` prefix, and compare it with the lifecycle rule.",
+    "Use **S3 Storage Lens** or **Storage Class Analysis** on a bucket to decide when objects should transition."
+  ]
+}

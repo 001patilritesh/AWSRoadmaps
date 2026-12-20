@@ -1,0 +1,278 @@
+{
+  "service": "sqs",
+  "title": "Amazon SQS — Print jobs with visibility timeouts, a dead-letter queue, long polling and FIFO",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "$0.00 (a few hundred requests, inside the always-free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A print shop's website drops print jobs into a queue and a fleet of printers takes them out at their own pace. You'll build that queue and play the printer yourself in the console: see a job hide while it's being processed, come back when a printer crashes, move to a dead-letter queue after too many failures, and be redriven once fixed. Then you'll build a FIFO queue for customer orders that must stay in order and never be duplicated.",
+    "learn": [
+      "Send, receive and delete messages, and know why deleting is the consumer's job",
+      "See the visibility timeout hide a message and bring it back",
+      "Move poison messages to a dead-letter queue and redrive them",
+      "Turn on long polling and know why it saves money",
+      "Compare Standard and FIFO queues: ordering, deduplication, message groups",
+      "Read queue metrics: messages available, in flight, delayed"
+    ],
+    "services": [
+      {
+        "name": "Amazon SQS",
+        "role": "A Standard queue with a dead-letter queue, and a FIFO queue"
+      },
+      { "name": "Amazon CloudWatch", "role": "Queue metrics" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/sqs/architecture.png",
+      "alt": "A producer sends print jobs to the Standard queue and a consumer receives and deletes them; a job received three times without being deleted moves to the dead-letter queue and is later redriven; customer orders go through a FIFO queue in order per message group."
+    },
+    "nodes": [
+      {
+        "id": "producer",
+        "label": "Producer\n(Send message)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "jobs",
+        "label": "lab-sqs-jobs\n(Standard, visibility 30 s)",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1", "Amazon SQS"]
+      },
+      {
+        "id": "dlq",
+        "label": "lab-sqs-jobs-dlq",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1", "Amazon SQS"]
+      },
+      {
+        "id": "fifo",
+        "label": "lab-sqs-orders.fifo\n(groups, dedup)",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1", "Amazon SQS"]
+      },
+      {
+        "id": "consumer",
+        "label": "Consumer\n(Poll for messages)",
+        "diagramIcon": "onprem.client.User"
+      }
+    ],
+    "flow": [
+      { "from": "producer", "to": "jobs", "label": "SendMessage" },
+      { "from": "jobs", "to": "consumer", "label": "ReceiveMessage → DeleteMessage" },
+      { "from": "jobs", "to": "dlq", "label": "After 3 receives", "kind": "failure" },
+      { "from": "dlq", "to": "jobs", "label": "DLQ redrive" },
+      { "from": "producer", "to": "fifo", "label": "SendMessage (group, dedup ID)" },
+      { "from": "fifo", "to": "consumer", "label": "In order per group" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to SQS and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-sqs` or starts with `lab-sqs-`, so you can find and delete them all at the end.",
+    "You'll play both producer and consumer from each queue's **Send and receive messages** page. Keep it open in one browser tab and the queue's **Monitoring** in another."
+  ],
+  "tasks": [
+    {
+      "id": "queues",
+      "title": "Create the jobs queue and its dead-letter queue",
+      "goal": "Create `lab-sqs-jobs-dlq` and `lab-sqs-jobs`, which sends messages to it after 3 receives.",
+      "why": "A **Standard** queue offers nearly unlimited throughput, **at-least-once** delivery (a message can occasionally arrive twice) and best-effort ordering. A **dead-letter queue** (DLQ) collects messages that failed processing **maxReceiveCount** times, so they can be inspected without blocking others. The DLQ of a Standard queue must be Standard too.",
+      "steps": [
+        {
+          "text": "In the console search bar, type **SQS** and open it. Choose **Create queue**: **Type** `Standard`, **Name** `lab-sqs-jobs-dlq`, **Message retention period** `14 Days`, leave the rest and choose **Create queue**."
+        },
+        {
+          "text": "Choose **Queues** → **Create queue** and enter these values, then **Create queue**.",
+          "fields": [
+            { "field": "Type", "value": "Standard" },
+            { "field": "Name", "value": "lab-sqs-jobs" },
+            { "field": "Visibility timeout", "value": "30 Seconds" },
+            { "field": "Message retention period", "value": "4 Days" },
+            { "field": "Receive message wait time", "value": "0 Seconds" },
+            { "field": "Dead-letter queue", "value": "Enabled → lab-sqs-jobs-dlq" },
+            { "field": "Maximum receives", "value": "3" }
+          ]
+        }
+      ],
+      "verify": "`lab-sqs-jobs` → **Dead-letter queue** tab shows `lab-sqs-jobs-dlq` and **Maximum receives** `3`; `lab-sqs-jobs-dlq` → **Dead-letter queue redrive** lists `lab-sqs-jobs` as a source queue."
+    },
+    {
+      "id": "send-receive",
+      "title": "Send, receive and delete jobs",
+      "goal": "Send four jobs, receive them, and delete the ones you processed.",
+      "why": "Receiving doesn't remove a message: it hides it. The consumer deletes it with the **receipt handle** after finishing the work. That's how SQS guarantees nothing is lost if a consumer crashes mid-job; the flip side is that consumers must be **idempotent**, because a message may be processed twice.",
+      "steps": [
+        {
+          "text": "Open `lab-sqs-jobs` → **Send and receive messages**. Send these four bodies one at a time with **Send message**: `job-1: flyer A5 x200`, `job-2: poster A2 x5`, `job-3: cards x500`, `job-4: banner 3m x1`."
+        },
+        {
+          "text": "Under **Receive messages**, set **Maximum message count** `10` and choose **Poll for messages**. Open a message: note its **Message ID**, **Receive count** `1` and the **Receipt handle** in **Details**."
+        },
+        {
+          "text": "Select `job-1`, `job-2` and `job-3` and choose **Delete** → **Delete**. Leave `job-4`."
+        }
+      ],
+      "verify": "Polling received all four (maybe not in the order you sent them). After deleting, the queue's **Messages available** is `0` and **Messages in flight** is `1` (job-4) until its visibility timeout ends, then `1` available."
+    },
+    {
+      "id": "visibility",
+      "title": "Watch the visibility timeout",
+      "goal": "Receive `job-4` without deleting it and see it come back after 30 seconds.",
+      "why": "The **visibility timeout** (default 30 s, up to 12 h) is how long a received message stays hidden. Set it longer than the time processing takes (for a Lambda trigger, at least the function timeout, AWS recommends six times). A consumer that needs more time calls `ChangeMessageVisibility`; a consumer that crashes simply lets the message reappear for another one.",
+      "steps": [
+        {
+          "text": "Choose **Poll for messages** again: `job-4` arrives with **Receive count** `2`. Don't delete it."
+        },
+        { "text": "Immediately poll again: nothing is received, because `job-4` is in flight." },
+        { "text": "Wait 30 seconds and poll again." }
+      ],
+      "verify": "The second immediate poll returns no messages; after 30 seconds `job-4` is back with **Receive count** `3`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a poison job goes to the DLQ",
+      "goal": "Keep failing `job-4` until SQS moves it to the dead-letter queue, then redrive it.",
+      "why": "A message that always fails would otherwise loop until its retention period ends, costing receives and hiding real problems. After **maxReceiveCount** receives without a delete, SQS moves it to the DLQ on the next receive attempt. **DLQ redrive** sends messages back to the source queue (or another queue) once the bug is fixed.",
+      "steps": [
+        {
+          "text": "Wait 30 seconds and poll `lab-sqs-jobs` again. `job-4` has been received 3 times, so this time it isn't delivered: it moves to the DLQ."
+        },
+        {
+          "text": "Open `lab-sqs-jobs-dlq` → **Send and receive messages** → **Poll for messages**. Open `job-4`, then close it without deleting it."
+        },
+        {
+          "text": "On `lab-sqs-jobs-dlq`, choose **Start DLQ redrive**, select **Redrive to source queue(s)**, and choose **DLQ redrive**. Wait until the redrive status is `Completed`."
+        },
+        { "text": "Poll `lab-sqs-jobs` and this time delete `job-4`." }
+      ],
+      "verify": "`job-4` appears in `lab-sqs-jobs-dlq`, the redrive moves it back to `lab-sqs-jobs` (with its receive count reset), and after deleting it both queues show `0` messages available and in flight."
+    },
+    {
+      "id": "long-polling",
+      "title": "Turn on long polling",
+      "goal": "Set the receive wait time to 20 seconds and compare empty receives.",
+      "why": "With **short polling** (wait time 0) a receive returns immediately, often empty, and samples only some servers; each empty call is still billed. **Long polling** (1–20 s) waits until a message arrives or the time runs out and queries all servers: fewer empty responses, lower cost, lower latency for consumers.",
+      "steps": [
+        {
+          "text": "Open `lab-sqs-jobs` → **Edit** → set **Receive message wait time** `20` seconds → **Save**."
+        },
+        {
+          "text": "On **Send and receive messages**, choose **Poll for messages** with the queue empty. While it's polling, open a second tab on the same page and send `job-5: stickers x100`."
+        },
+        {
+          "text": "Open the queue's **Monitoring** tab and look at **Number Of Empty Receives** for the last hour (refresh after a few minutes)."
+        }
+      ],
+      "verify": "The poll returns `job-5` as soon as you send it instead of returning empty. The **Number Of Empty Receives** graph is higher during the earlier short-polling tasks than afterwards. Delete `job-5`."
+    },
+    {
+      "id": "fifo",
+      "title": "Keep customer orders in order with FIFO",
+      "goal": "Create `lab-sqs-orders.fifo`, send ordered messages in two groups, and see a duplicate dropped.",
+      "why": "**FIFO** queues deliver **exactly once** and in order **within a message group**; different groups are processed in parallel. A **deduplication ID** (or content-based deduplication, a hash of the body) drops repeats sent within 5 minutes. Throughput is lower than Standard (300 messages/s per API action, more with batching and high-throughput mode). The name must end in `.fifo`.",
+      "steps": [
+        {
+          "text": "Choose **Create queue**: **Type** `FIFO`, **Name** `lab-sqs-orders.fifo`, select **Content-based deduplication**, leave the rest and choose **Create queue**."
+        },
+        {
+          "text": "On **Send and receive messages**, send these messages in this order, each with the given **Message group ID** (leave **Message deduplication ID** empty).",
+          "fields": [
+            { "field": "Body anna-1: created", "value": "Message group ID customer-anna" },
+            { "field": "Body ben-1: created", "value": "Message group ID customer-ben" },
+            { "field": "Body anna-2: paid", "value": "Message group ID customer-anna" },
+            { "field": "Body anna-3: shipped", "value": "Message group ID customer-anna" },
+            {
+              "field": "Body anna-2: paid (again)",
+              "value": "Send exactly anna-2: paid again, group customer-anna"
+            }
+          ]
+        },
+        {
+          "text": "Choose **Poll for messages** with **Maximum message count** `10`, and open the messages."
+        }
+      ],
+      "verify": "The queue shows **Messages available** `4`, not 5: the second `anna-2: paid` was dropped as a duplicate. Anna's three messages arrive in order created → paid → shipped. Delete all four."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Queues aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Polling returns nothing although messages were sent.",
+      "cause": "They're in flight from an earlier poll (hidden for 30 seconds), or the poll ended before they arrived.",
+      "fix": "Check **Messages in flight** on the queue, wait for the visibility timeout and poll again."
+    },
+    {
+      "symptom": "`job-4` doesn't reach the DLQ.",
+      "cause": "It was deleted, or it hasn't been received 3 times yet; the move happens on the receive attempt after the third.",
+      "fix": "Poll a few more times, waiting 30 seconds between polls, without deleting it."
+    },
+    {
+      "symptom": "Creating the FIFO queue fails with an invalid name.",
+      "cause": "FIFO queue names must end with `.fifo`.",
+      "fix": "Name it exactly `lab-sqs-orders.fifo`."
+    },
+    {
+      "symptom": "Sending to the FIFO queue fails with `The request must contain the parameter MessageGroupId`.",
+      "cause": "Every FIFO message needs a message group ID.",
+      "fix": "Fill in **Message group ID**."
+    },
+    {
+      "symptom": "Sending to the FIFO queue fails asking for a `MessageDeduplicationId`.",
+      "cause": "Content-based deduplication is off.",
+      "fix": "**Edit** the queue and turn on **Content-based deduplication**, or enter a deduplication ID per message."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**SQS** → **Queues**: select `lab-sqs-jobs`, `lab-sqs-jobs-dlq` and `lab-sqs-orders.fifo` one at a time, choose **Delete**, type `confirm` and delete."
+    },
+    { "text": "Search for `lab-sqs` in SQS to confirm nothing is left." }
+  ],
+  "cost": [
+    {
+      "service": "Amazon SQS",
+      "usage": "A few hundred requests on Standard and FIFO queues",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier (1 million requests a month)"
+    },
+    {
+      "service": "Amazon CloudWatch metrics",
+      "usage": "Standard SQS metrics",
+      "freeTier": true,
+      "cost": "$0.00 — basic queue metrics are free"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "A consumer takes 2 minutes per message and messages are processed twice. What's the likely cause and fix?",
+      "answer": "The visibility timeout is shorter than processing time, so messages reappear; raise it above the processing time or extend it with `ChangeMessageVisibility`."
+    },
+    {
+      "question": "How do you make sure one bad message doesn't block or loop forever?",
+      "answer": "Attach a dead-letter queue with a redrive policy (`maxReceiveCount`), alarm on its depth, and redrive after fixing the bug."
+    },
+    {
+      "question": "Your app pays for millions of empty ReceiveMessage calls. What setting fixes it?",
+      "answer": "Long polling: set `ReceiveMessageWaitTimeSeconds` (up to 20) on the queue or the receive call."
+    },
+    {
+      "question": "Bank transactions per account must be processed in order, exactly once, while accounts are processed in parallel. What do you use?",
+      "answer": "A FIFO queue with the account ID as message group ID and a deduplication ID (or content-based deduplication)."
+    },
+    {
+      "question": "How do you delay delivery of every message by 60 seconds, or of one message?",
+      "answer": "Set the queue's delivery delay (delay queue) to 60 s, or send that message with `DelaySeconds` (Standard queues only for per-message delay)."
+    }
+  ],
+  "extensions": [
+    "Set **Delivery delay** to 30 seconds on `lab-sqs-jobs` and watch new messages appear under **Messages delayed** first.",
+    "Send a message larger than 256 KB using the Extended Client Library pattern: store the payload in S3 and send a pointer.",
+    "Add a Lambda trigger to `lab-sqs-jobs` (see the Lambda lab) and compare its batch size and visibility timeout settings."
+  ]
+}

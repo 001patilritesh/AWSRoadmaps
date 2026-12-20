@@ -13,6 +13,8 @@ os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://test:test@localhost:
 from app.core.security.dependencies import get_jwt_verifier
 from app.core.security.jwt_verifier import JwtVerifier
 from app.main import create_app
+from app.modules.lab_notes.dependencies import get_lab_note_service
+from app.modules.lab_notes.service import LabNoteService
 from app.modules.progress.dependencies import get_progress_service
 from app.modules.progress.service import ProgressService
 from tests.fakes import (
@@ -21,6 +23,7 @@ from tests.fakes import (
     TEST_KID,
     FakeClock,
     FakeUnitOfWork,
+    InMemoryLabNoteRepository,
     InMemoryProgressRepository,
     StaticKeyResolver,
     TokenFactory,
@@ -54,6 +57,11 @@ def service(
     return ProgressService(repository=repository, uow=uow, clock=clock)
 
 
+@pytest.fixture
+def lab_notes(uow: FakeUnitOfWork) -> LabNoteService:
+    return LabNoteService(repository=InMemoryLabNoteRepository(), uow=uow)
+
+
 @pytest.fixture(scope="session")
 def tokens() -> TokenFactory:
     return TokenFactory(Ed25519PrivateKey.generate())
@@ -66,10 +74,13 @@ def verifier(tokens: TokenFactory) -> JwtVerifier:
 
 
 @pytest.fixture
-def anonymous_client(service: ProgressService, verifier: JwtVerifier) -> Iterator[TestClient]:
+def anonymous_client(
+    service: ProgressService, lab_notes: LabNoteService, verifier: JwtVerifier
+) -> Iterator[TestClient]:
     """A client with no credentials; the real `get_current_principal` runs on every request."""
     app = create_app()
     app.dependency_overrides[get_progress_service] = lambda: service
+    app.dependency_overrides[get_lab_note_service] = lambda: lab_notes
     app.dependency_overrides[get_jwt_verifier] = lambda: verifier
     with TestClient(app) as test_client:
         yield test_client

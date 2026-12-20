@@ -1,0 +1,347 @@
+{
+  "service": "rds",
+  "title": "Amazon RDS and Aurora — A serverless Aurora PostgreSQL cluster with a reader and failover",
+  "level": "intermediate",
+  "durationMinutes": 80,
+  "estimatedCost": "About $0.30 if you clean up the same day (Aurora Serverless v2 pauses when idle)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A small hotel needs a relational database for bookings: SQL, joins, transactions. You'll create an Aurora PostgreSQL Serverless v2 cluster that scales down to zero when no one uses it, run SQL from the console through the RDS Data API, add a reader in another Availability Zone, and fail over to it to see what applications experience.",
+    "learn": [
+      "Choose between RDS and Aurora, provisioned and Serverless v2",
+      "Store the master password in Secrets Manager, managed by RDS",
+      "Run SQL with the Query editor and the RDS Data API (HTTPS, no driver or connection)",
+      "Add an Aurora reader and use the writer and reader endpoints",
+      "See scale-to-zero (auto-pause) and the resume delay",
+      "Fail over and explain read replicas, Multi-AZ and connection pooling with RDS Proxy"
+    ],
+    "services": [
+      {
+        "name": "Amazon Aurora PostgreSQL (Serverless v2)",
+        "role": "The bookings cluster: a writer, a reader and the shared cluster volume"
+      },
+      { "name": "RDS Data API and Query editor", "role": "Runs SQL over HTTPS from the console" },
+      { "name": "AWS Secrets Manager", "role": "Holds the master credentials, rotated by RDS" },
+      { "name": "Amazon CloudWatch", "role": "Shows the capacity (ACUs) going up and down to zero" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/rds/architecture.png",
+      "alt": "You run SQL in the Query editor through the RDS Data API with credentials from Secrets Manager; the Data API reaches the writer instance; a reader in another AZ shares the cluster volume; on failover the reader becomes the writer."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(Query editor)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "secret",
+        "label": "rds!cluster-… secret",
+        "icon": "secretsmanager",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "writer",
+        "label": "lab-rds-cluster-instance-1\n(writer, us-east-1a)",
+        "icon": "rds",
+        "diagramIcon": "aws.database.AuroraInstance",
+        "group": ["AWS Cloud — us-east-1", "lab-rds-cluster (Aurora PostgreSQL Serverless v2)"]
+      },
+      {
+        "id": "reader",
+        "label": "lab-rds-reader\n(reader, us-east-1b)",
+        "icon": "rds",
+        "diagramIcon": "aws.database.AuroraInstance",
+        "group": ["AWS Cloud — us-east-1", "lab-rds-cluster (Aurora PostgreSQL Serverless v2)"]
+      },
+      {
+        "id": "volume",
+        "label": "Cluster volume\n(6 copies across 3 AZs)",
+        "icon": "rds",
+        "diagramIcon": "aws.database.Aurora",
+        "group": ["AWS Cloud — us-east-1", "lab-rds-cluster (Aurora PostgreSQL Serverless v2)"]
+      },
+      {
+        "id": "metrics",
+        "label": "ServerlessDatabaseCapacity",
+        "icon": "cloudwatch",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "secret", "label": "Secret ARN" },
+      { "from": "learner", "to": "writer", "label": "SQL via Data API (HTTPS)" },
+      { "from": "writer", "to": "volume", "label": "Writes" },
+      { "from": "reader", "to": "volume", "label": "Reads (shared storage)" },
+      { "from": "writer", "to": "metrics", "label": "ACUs", "kind": "logs" },
+      {
+        "from": "reader",
+        "to": "writer",
+        "label": "Failover: reader is promoted",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to RDS, Secrets Manager and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "The account's **default VPC** in us-east-1, with its default subnets.",
+    "Every resource in this lab is named `lab-rds` or starts with `lab-rds-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "Aurora is billed per ACU-hour while it runs (about $0.12 per ACU-hour) and per GB stored. This lab sets it to pause when idle, but do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "create-cluster",
+      "title": "Create the Aurora Serverless v2 cluster",
+      "goal": "Create `lab-rds-cluster`: Aurora PostgreSQL, Serverless v2 from 0 to 2 ACUs, credentials in Secrets Manager, Data API on.",
+      "why": "**RDS** runs a database engine (MySQL, PostgreSQL, MariaDB, Oracle, SQL Server, Db2) on instances with EBS storage. **Aurora** is AWS's MySQL- and PostgreSQL-compatible engine with a shared cluster volume (six copies across three AZs), up to 15 low-lag replicas and fast failover. **Serverless v2** sizes capacity in ACUs (about 2 GiB of memory each) second by second, and with a minimum of 0 it pauses when idle.",
+      "steps": [
+        {
+          "text": "In the console search bar, type **RDS** and open **Aurora and RDS**. Choose **Databases** → **Create database**."
+        },
+        {
+          "text": "Choose **Full configuration** (also called **Standard create**) and enter these values.",
+          "fields": [
+            { "field": "Engine type", "value": "Aurora (PostgreSQL Compatible)" },
+            { "field": "Engine version", "value": "The default (16.x or later)" },
+            { "field": "Templates", "value": "Dev/Test" },
+            { "field": "DB cluster identifier", "value": "lab-rds-cluster" },
+            { "field": "Master username", "value": "postgres" },
+            { "field": "Credentials management", "value": "Managed in AWS Secrets Manager" },
+            { "field": "Cluster storage configuration", "value": "Aurora Standard" },
+            { "field": "DB instance class", "value": "Serverless v2" },
+            { "field": "Minimum capacity (ACUs)", "value": "0" },
+            { "field": "Maximum capacity (ACUs)", "value": "2" },
+            { "field": "Pause after inactivity", "value": "00:05:00 (5 minutes)" },
+            { "field": "Multi-AZ deployment", "value": "Don't create an Aurora Replica" }
+          ]
+        },
+        {
+          "text": "Set the connectivity and extra options, leave all other settings as default and choose **Create database**.",
+          "fields": [
+            { "field": "Virtual private cloud (VPC)", "value": "The default VPC" },
+            { "field": "Public access", "value": "No" },
+            { "field": "VPC security group", "value": "Choose existing → default" },
+            { "field": "RDS Data API", "value": "Enable the RDS Data API (selected)" },
+            {
+              "field": "Database Insights / Performance Insights",
+              "value": "Standard, Performance Insights off"
+            },
+            { "field": "Additional configuration → Initial database name", "value": "labrds" },
+            { "field": "Backup retention period", "value": "1 day" },
+            { "field": "Enable deletion protection", "value": "Cleared" }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "If a pop-up offers add-ons such as an RDS Proxy or ElastiCache, choose **Close**."
+          }
+        },
+        {
+          "text": "Wait until the cluster and `lab-rds-cluster-instance-1` show **Status** `Available` (10–15 minutes). Then open `lab-rds-cluster` → **Configuration** tab.",
+          "callout": {
+            "kind": "note",
+            "text": "**Secret ARN** — under **Master credentials ARN**, e.g. `arn:aws:secretsmanager:us-east-1:111122223333:secret:rds!cluster-…`."
+          }
+        }
+      ],
+      "verify": "The cluster is `Available` with one instance of **Role** `Writer` and **Size** `Serverless v2 (0 - 2 ACUs)`. The **Connectivity & security** tab shows a writer endpoint and a reader endpoint; **Configuration** shows **RDS Data API** `Enabled`."
+    },
+    {
+      "id": "query-editor",
+      "title": "Run SQL with the Query editor",
+      "goal": "Connect through the Data API, create a bookings table and query it.",
+      "why": "The **Data API** runs SQL over HTTPS with IAM permissions and a Secrets Manager secret, so callers need no database driver, no network path into the VPC and no persistent connection. That suits Lambda: thousands of concurrent functions don't open thousands of database connections.",
+      "steps": [
+        { "text": "In the left menu choose **Query editor**." },
+        {
+          "text": "Enter these values and choose **Connect to database**.",
+          "fields": [
+            { "field": "Database instance or cluster", "value": "lab-rds-cluster" },
+            { "field": "Database username", "value": "Connect with a Secrets Manager ARN" },
+            { "field": "Secrets manager ARN", "value": "Your Secret ARN" },
+            { "field": "Enter the name of the database", "value": "labrds" }
+          ]
+        },
+        {
+          "text": "Paste this SQL in the editor and choose **Run**.",
+          "code": {
+            "language": "sql",
+            "title": "Bookings",
+            "content": "CREATE TABLE bookings (\n  id serial PRIMARY KEY,\n  guest text NOT NULL,\n  room int NOT NULL,\n  nights int NOT NULL CHECK (nights > 0),\n  created_at timestamptz NOT NULL DEFAULT now()\n);\nINSERT INTO bookings (guest, room, nights) VALUES\n  ('Amira', 101, 2), ('Ben', 102, 1), ('Chen', 101, 3), ('Dana', 201, 4);"
+          }
+        },
+        {
+          "text": "Replace the SQL with this query and choose **Run**.",
+          "code": {
+            "language": "sql",
+            "title": "Nights per room and who answered",
+            "content": "SELECT room, count(*) AS bookings, sum(nights) AS nights\nFROM bookings GROUP BY room ORDER BY room;\nSELECT aurora_db_instance_identifier() AS instance, pg_is_in_recovery() AS is_reader;"
+          }
+        }
+      ],
+      "verify": "The first query shows room `101` with 2 bookings and 5 nights, `102` with 1 and 1, `201` with 1 and 4. The second shows **instance** `lab-rds-cluster-instance-1` and **is_reader** `false`: the Data API talks to the writer."
+    },
+    {
+      "id": "scale-to-zero",
+      "title": "Watch the cluster pause and resume",
+      "goal": "Leave the cluster idle, see its capacity drop to 0 ACUs, then query it again.",
+      "why": "With a minimum of 0 ACUs, Aurora Serverless v2 pauses an instance after the inactivity period: you pay only for storage. The first connection afterwards waits for it to resume (about 15 seconds), which is fine for dev and test and usually not for a busy production API.",
+      "steps": [
+        { "text": "Don't run any query for about 7 minutes. Meanwhile, read the next task." },
+        {
+          "text": "Open `lab-rds-cluster-instance-1` → **Monitoring** and find the **ServerlessDatabaseCapacity** graph (or **CloudWatch** → **Metrics** → **RDS** → **Per-Database Metrics** → `lab-rds-cluster-instance-1` → `ServerlessDatabaseCapacity`)."
+        },
+        {
+          "text": "Back in the **Query editor**, run `SELECT count(*) FROM bookings;` and note how long it takes."
+        }
+      ],
+      "verify": "The capacity graph drops to `0` after the idle period. The first query after the pause takes noticeably longer (around 15 seconds, or it fails once and works on retry) and returns `4`; the next one is fast again."
+    },
+    {
+      "id": "add-reader",
+      "title": "Add a reader in another AZ",
+      "goal": "Add `lab-rds-reader` in `us-east-1b` and find the reader endpoint.",
+      "why": "An Aurora reader shares the cluster volume, so it has no copy to catch up and lags by milliseconds; the **reader endpoint** load-balances connections across readers. RDS (non-Aurora) **read replicas** copy data asynchronously and each has its own endpoint, while RDS **Multi-AZ** adds a synchronous standby that serves no reads (or two readable standbys in a Multi-AZ DB cluster). A reader in another AZ is also the failover target.",
+      "steps": [
+        { "text": "Open **Databases**, select `lab-rds-cluster` → **Actions** → **Add reader**." },
+        {
+          "text": "Enter these values, leave all other settings as default and choose **Add reader**.",
+          "fields": [
+            { "field": "DB instance identifier", "value": "lab-rds-reader" },
+            { "field": "DB instance class", "value": "Serverless v2" },
+            { "field": "Availability Zone", "value": "us-east-1b" },
+            { "field": "Failover priority", "value": "tier-1" }
+          ]
+        },
+        {
+          "text": "Wait until `lab-rds-reader` is `Available` (5–10 minutes). Open `lab-rds-cluster` → **Connectivity & security**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Writer endpoint** `lab-rds-cluster.cluster-….us-east-1.rds.amazonaws.com` and **Reader endpoint** `lab-rds-cluster.cluster-ro-….us-east-1.rds.amazonaws.com`. Applications send writes to the first and reads to the second."
+          }
+        }
+      ],
+      "verify": "The cluster lists two instances: `lab-rds-cluster-instance-1` **Role** `Writer` in `us-east-1a` and `lab-rds-reader` **Role** `Reader` in `us-east-1b`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: fail over the writer",
+      "goal": "Force a failover, see the reader become the writer, and see the endpoint follow.",
+      "why": "In a failover Aurora promotes a reader (lowest tier first) and points the writer endpoint at it, usually in under 30 seconds. Open connections drop: applications must retry, and should use endpoints, never instance hostnames. RDS Proxy keeps client connections open through a failover and pools them, which also protects the database from connection storms (for example from Lambda).",
+      "steps": [
+        {
+          "text": "In the **Query editor**, run the `aurora_db_instance_identifier()` query again; it shows `lab-rds-cluster-instance-1`."
+        },
+        {
+          "text": "Open **Databases**, select `lab-rds-cluster` → **Actions** → **Failover** → **Failover**."
+        },
+        {
+          "text": "Run the same query again immediately, then every 10 seconds. One run may fail with a connection or communication error while the roles switch."
+        },
+        { "text": "Open `lab-rds-cluster` → **Logs & events** → **Recent events**." }
+      ],
+      "verify": "After the failover, the query returns **instance** `lab-rds-reader` with **is_reader** `false`; the instance list shows `lab-rds-reader` as **Writer** and `lab-rds-cluster-instance-1` as **Reader**; **Recent events** include `Started cross AZ failover` and `Completed failover`. The bookings are all still there."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The cluster isn't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "**Minimum capacity** won't accept `0`.",
+      "cause": "The selected engine version is too old for scale-to-zero.",
+      "fix": "Choose the default or a newer Aurora PostgreSQL version (16.3 or later), then set 0 again."
+    },
+    {
+      "symptom": "The Query editor says `HttpEndpoint is not enabled` or doesn't list the cluster.",
+      "cause": "The RDS Data API isn't turned on.",
+      "fix": "Select the cluster → **Modify** → **Connectivity** → **RDS Data API**, enable it, choose **Apply immediately** and wait for `Available`."
+    },
+    {
+      "symptom": "Connecting fails with `database \"labrds\" does not exist`.",
+      "cause": "No **Initial database name** was set when creating the cluster.",
+      "fix": "Connect with database name `postgres` instead, or run `CREATE DATABASE labrds;` there and reconnect."
+    },
+    {
+      "symptom": "Connecting fails with an access or secret error.",
+      "cause": "The ARN pasted isn't the cluster's **Master credentials ARN**, or part of it was cut off.",
+      "fix": "Copy the ARN again from the cluster's **Configuration** tab, including the random suffix."
+    },
+    {
+      "symptom": "A query fails right after a pause or failover.",
+      "cause": "The instance is resuming or the roles are switching.",
+      "fix": "Wait a few seconds and run it again: that's the retry an application needs too."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Databases**: select `lab-rds-reader` → **Actions** → **Delete**, type `delete me` and confirm. Then select the other instance (`lab-rds-cluster-instance-1`) → **Delete**: for the last instance, clear **Create final snapshot**, select the acknowledgement, type `delete me` and confirm."
+    },
+    {
+      "text": "If the cluster `lab-rds-cluster` is still listed after its instances are gone, select it → **Actions** → **Delete**, clear **Create final snapshot**, acknowledge and confirm."
+    },
+    {
+      "text": "**Snapshots**: on the **Manual** and **System** tabs, make sure no `lab-rds` snapshot is left (system snapshots are removed with the cluster)."
+    },
+    {
+      "text": "**Secrets Manager**: the `rds!cluster-…` secret is deleted with the cluster. If it's still listed, it shows **Scheduled for deletion** or can be deleted from its **Actions** menu."
+    },
+    {
+      "text": "Search for `lab-rds` in RDS (databases, snapshots) and Secrets Manager to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Aurora Serverless v2 (PostgreSQL)",
+      "usage": "2 instances at 0–2 ACUs for about 1 hour, paused when idle",
+      "freeTier": false,
+      "cost": "**About $0.12 per ACU-hour** while running; roughly $0.20–$0.30 for the lab"
+    },
+    {
+      "service": "Aurora storage and I/O",
+      "usage": "A few MB, a few thousand I/Os",
+      "freeTier": false,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "AWS Secrets Manager",
+      "usage": "1 secret for a few hours",
+      "freeTier": false,
+      "cost": "Under $0.01 ($0.40 per secret-month)"
+    },
+    {
+      "service": "RDS Data API",
+      "usage": "A few dozen requests",
+      "freeTier": false,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Reporting queries slow down your production database. What do you add, and how does the app reach it?",
+      "answer": "One or more read replicas (Aurora readers), reached through the reader endpoint for read-only queries."
+    },
+    {
+      "question": "What's the difference between RDS Multi-AZ (single standby) and a read replica?",
+      "answer": "Multi-AZ keeps a synchronous standby for failover that serves no reads; a read replica is asynchronous, serves reads and must be promoted manually (for RDS)."
+    },
+    {
+      "question": "Thousands of Lambda invocations exhaust the database's connections. Name two fixes.",
+      "answer": "Put RDS Proxy in front to pool and share connections, or use the RDS Data API (HTTPS, no persistent connections); also reuse connections across invocations."
+    },
+    {
+      "question": "Why should applications connect to the cluster (writer) endpoint instead of an instance's hostname?",
+      "answer": "After a failover the writer endpoint points to the new writer; an instance hostname may now be a reader or gone."
+    },
+    {
+      "question": "Give two reasons to pick Aurora over RDS for PostgreSQL.",
+      "answer": "Shared, self-healing storage across 3 AZs with faster failover and up to 15 low-lag readers; also Serverless v2 scaling and Global Database for cross-region replicas."
+    }
+  ],
+  "extensions": [
+    "Create an **RDS Proxy** for the cluster with its secret, and compare the proxy's endpoint with the cluster's (proxies cost extra; delete it afterwards).",
+    "Call the Data API from a Lambda function with `boto3.client(\"rds-data\").execute_statement(...)` and the cluster and secret ARNs.",
+    "Add a **custom endpoint** that includes only `lab-rds-reader`, as you would for a reporting workload."
+  ]
+}

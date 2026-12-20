@@ -1,0 +1,389 @@
+{
+  "service": "s3",
+  "title": "Amazon S3 — A secure upload bucket with events, presigned links and lifecycle",
+  "level": "intermediate",
+  "durationMinutes": 70,
+  "estimatedCost": "Under $0.05 if you clean up the same day (free tier covers most of it)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A small photo-printing shop lets customers upload pictures. You'll build the bucket behind it: encrypted with KMS by default, reachable only over HTTPS, versioned, with every new upload announced to a Lambda function. Customers get temporary download links instead of a public bucket, and a lifecycle rule moves old uploads to cheaper storage and deletes them after a year.",
+    "learn": [
+      "Choose an encryption option: SSE-S3, SSE-KMS (with a bucket key), DSSE-KMS, SSE-C or client-side",
+      "Require HTTPS with a bucket policy condition",
+      "Trigger a Lambda function from S3 event notifications with a prefix filter",
+      "Share a private object with a presigned URL and see it expire",
+      "Write lifecycle rules for current and noncurrent versions",
+      "See S3's asynchronous invocation retry a failing function"
+    ],
+    "services": [
+      {
+        "name": "Amazon S3",
+        "role": "The upload bucket: encryption, policy, versioning, events, lifecycle"
+      },
+      { "name": "AWS Lambda", "role": "Receives a notification for every new upload" },
+      { "name": "AWS KMS", "role": "The AWS managed key `aws/s3` that encrypts objects" },
+      { "name": "Amazon CloudWatch Logs", "role": "Shows each notification and the failed retries" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/s3/architecture.png",
+      "alt": "A customer uploads to the encrypted bucket over HTTPS; S3 notifies the Lambda function, which logs to CloudWatch; a presigned URL lets a customer download privately; a lifecycle rule moves old uploads to cheaper storage classes; a bad file makes the function fail and retry."
+    },
+    "nodes": [
+      { "id": "customer", "label": "Customer\n(browser)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "bucket",
+        "label": "lab-s3-uploads-<account ID>\n(SSE-KMS, versioned, HTTPS only)",
+        "icon": "s3",
+        "diagramIcon": "aws.storage.SimpleStorageServiceS3Bucket",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      { "id": "kms", "label": "aws/s3 key", "icon": "kms", "group": ["AWS Cloud — us-east-1"] },
+      {
+        "id": "lambda",
+        "label": "lab-s3-upload-logger",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "/aws/lambda/lab-s3-upload-logger",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "archive",
+        "label": "Standard-IA → Glacier Flexible\n(lifecycle)",
+        "icon": "glacier",
+        "diagramIcon": "aws.storage.S3Glacier",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "customer", "to": "bucket", "label": "PUT uploads/ (HTTPS)" },
+      { "from": "bucket", "to": "kms", "label": "Encrypt with data key" },
+      { "from": "bucket", "to": "lambda", "label": "ObjectCreated event" },
+      { "from": "lambda", "to": "logs", "label": "Logs", "kind": "logs" },
+      { "from": "bucket", "to": "customer", "label": "GET with presigned URL" },
+      { "from": "bucket", "to": "archive", "label": "Lifecycle: 30 / 90 days" },
+      { "from": "lambda", "to": "bucket", "label": "Error on .exe: 2 retries", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to S3, Lambda, IAM, KMS and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Every resource in this lab is named `lab-s3` or starts with `lab-s3-`, so you can find and delete them all at the end.",
+    "Two small files on your computer: any photo renamed `photo1.jpg`, and a text file renamed `setup.exe` (it only needs the name, not real program content).",
+    "A private/incognito browser window, to open links as a customer who isn't signed in.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "create-bucket",
+      "title": "Create an encrypted, versioned bucket",
+      "goal": "Create `lab-s3-uploads-<account ID>` with versioning on and SSE-KMS default encryption.",
+      "why": "Every new object is encrypted at rest. **SSE-S3** uses keys S3 manages; **SSE-KMS** uses a KMS key, so key use is logged in CloudTrail and governed by key policies; a **bucket key** cuts KMS requests and cost. **SSE-C** means you send the key with each request; **client-side** means you encrypt before uploading. Versioning keeps every overwrite and delete recoverable.",
+      "steps": [
+        {
+          "text": "Choose your account name at the top right of the console and copy the 12-digit **Account ID**.",
+          "callout": { "kind": "note", "text": "**Account ID** — 12 digits, e.g. `111122223333`." }
+        },
+        { "text": "In the console search bar, type **S3** and open it. Choose **Create bucket**." },
+        {
+          "text": "Enter these values, leave all other settings as default and choose **Create bucket**.",
+          "fields": [
+            { "field": "Bucket type", "value": "General purpose" },
+            { "field": "Bucket name", "value": "lab-s3-uploads-ACCOUNT_ID" },
+            { "field": "Object Ownership", "value": "ACLs disabled (recommended)" },
+            { "field": "Block all public access", "value": "On (selected)" },
+            { "field": "Bucket Versioning", "value": "Enable" },
+            {
+              "field": "Encryption type",
+              "value": "Server-side encryption with AWS Key Management Service keys (SSE-KMS)"
+            },
+            { "field": "AWS KMS key", "value": "Choose from your AWS KMS keys → aws/s3" },
+            { "field": "Bucket Key", "value": "Enable" }
+          ],
+          "callout": {
+            "kind": "note",
+            "text": "Replace `ACCOUNT_ID` with your **Account ID**: bucket names are global. **Bucket name** — e.g. `lab-s3-uploads-111122223333`."
+          }
+        }
+      ],
+      "verify": "Open the bucket's **Properties** tab: **Bucket Versioning** is `Enabled`, **Default encryption** shows `SSE-KMS` with the `aws/s3` key ARN and **Bucket Key** `Enabled`."
+    },
+    {
+      "id": "https-only",
+      "title": "Require HTTPS with a bucket policy",
+      "goal": "Deny any request to the bucket that doesn't use TLS.",
+      "why": "Encryption at rest doesn't protect data on the wire. A bucket policy that denies requests where `aws:SecureTransport` is `false` enforces encryption in transit for every caller, even administrators.",
+      "steps": [
+        {
+          "text": "In the bucket, choose the **Permissions** tab → **Bucket policy** → **Edit**, paste this policy and replace both `REPLACE_WITH_BUCKET_NAME` with your **Bucket name**.",
+          "code": {
+            "language": "json",
+            "title": "Bucket policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"DenyInsecureTransport\",\n      \"Effect\": \"Deny\",\n      \"Principal\": \"*\",\n      \"Action\": \"s3:*\",\n      \"Resource\": [\n        \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME\",\n        \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/*\"\n      ],\n      \"Condition\": {\n        \"Bool\": { \"aws:SecureTransport\": \"false\" }\n      }\n    }\n  ]\n}"
+          }
+        },
+        { "text": "Choose **Save changes**." }
+      ],
+      "verify": "The **Bucket policy** section shows the `DenyInsecureTransport` statement and **Block public access** is still `On`: a Deny-only policy doesn't make anything public."
+    },
+    {
+      "id": "lambda-function",
+      "title": "Create the upload logger function",
+      "goal": "Create a Lambda function that logs each new object and fails on `.exe` files.",
+      "why": "S3 calls Lambda **asynchronously**: it hands over the event and doesn't wait. The function only needs the event; reading the object itself would also need `s3:GetObject` and `kms:Decrypt` on its role.",
+      "steps": [
+        {
+          "text": "Open **Lambda** → **Functions** → **Create function** and choose **Author from scratch**."
+        },
+        {
+          "text": "Enter these values, leave all other settings as default and choose **Create function**.",
+          "fields": [
+            { "field": "Function name", "value": "lab-s3-upload-logger" },
+            { "field": "Runtime", "value": "Python 3.14 (or the newest Python 3 listed)" },
+            { "field": "Architecture", "value": "arm64" },
+            {
+              "field": "Execution role",
+              "value": "Create a new role with basic Lambda permissions"
+            }
+          ]
+        },
+        {
+          "text": "In the **Code** tab, replace `lambda_function.py` with this code and choose **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\nfrom urllib.parse import unquote_plus\n\n\ndef lambda_handler(event, context):\n    for record in event[\"Records\"]:\n        key = unquote_plus(record[\"s3\"][\"object\"][\"key\"])\n        size = record[\"s3\"][\"object\"].get(\"size\", 0)\n        print(json.dumps({\"event\": record[\"eventName\"], \"key\": key, \"bytes\": size}))\n        if key.lower().endswith(\".exe\"):\n            raise ValueError(f\"Refusing executable upload: {key}\")\n    return {\"processed\": len(event[\"Records\"])}\n"
+          }
+        }
+      ],
+      "verify": "The function page shows `lab-s3-upload-logger` with **Runtime** Python and the message that the function was deployed. **Configuration** → **Permissions** shows a role named `lab-s3-upload-logger-role-` followed by random characters."
+    },
+    {
+      "id": "event-notification",
+      "title": "Send new uploads to the function",
+      "goal": "Add an event notification for objects created under `uploads/`.",
+      "why": "Event notifications push `s3:ObjectCreated:*`, `s3:ObjectRemoved:*`, restore and other events to Lambda, SQS, SNS or EventBridge. A prefix or suffix filter limits which keys trigger it. When you pick a Lambda function in the console, S3 adds the resource-based permission that lets it invoke the function.",
+      "steps": [
+        {
+          "text": "Back in **S3**, open your bucket → **Properties** → **Event notifications** → **Create event notification**."
+        },
+        {
+          "text": "Enter these values and choose **Save changes**.",
+          "fields": [
+            { "field": "Event name", "value": "lab-s3-new-uploads" },
+            { "field": "Prefix", "value": "uploads/" },
+            { "field": "Event types", "value": "All object create events" },
+            { "field": "Destination", "value": "Lambda function" },
+            { "field": "Lambda function", "value": "lab-s3-upload-logger" }
+          ]
+        },
+        {
+          "text": "In the bucket's **Objects** tab, choose **Create folder**, name it `uploads` and create it. Open `uploads/`, choose **Upload** → **Add files**, pick `photo1.jpg` and choose **Upload**."
+        },
+        {
+          "text": "In **Lambda**, open `lab-s3-upload-logger` → **Monitor** → **View CloudWatch logs**, and open the newest log stream."
+        }
+      ],
+      "verify": "The log stream shows a line like `{\"event\": \"ObjectCreated:Put\", \"key\": \"uploads/photo1.jpg\", \"bytes\": 48213}`. In **Lambda** → **Configuration** → **Triggers**, S3 is listed with your bucket."
+    },
+    {
+      "id": "presigned-url",
+      "title": "Share a photo with a presigned URL",
+      "goal": "Give a customer a 5-minute download link to a private object.",
+      "why": "A presigned URL carries the signer's credentials and an expiry in its query string, so anyone with the link can do that one action until it expires, while the bucket stays private. The link can't outlive the credentials that signed it, and the signer needs the permissions, including `kms:Decrypt` for SSE-KMS objects.",
+      "steps": [
+        {
+          "text": "Open `uploads/photo1.jpg` and copy its **Object URL** from **Object overview**. Paste it in the private window: S3 answers with XML `AccessDenied`, because the object isn't public."
+        },
+        {
+          "text": "Back on the object, choose **Object actions** → **Share with a presigned URL**. Enter **Time interval until the presigned URL expires** `5` **Minutes** and choose **Create presigned URL**. The URL is copied.",
+          "callout": {
+            "kind": "note",
+            "text": "**Presigned URL** — a long URL with `X-Amz-Expires=300` and `X-Amz-Signature=...`."
+          }
+        },
+        {
+          "text": "Paste the **Presigned URL** in the private window. The photo opens or downloads. Look at the query string: `X-Amz-Algorithm=AWS4-HMAC-SHA256`, `X-Amz-Credential`, `X-Amz-Expires=300`."
+        },
+        {
+          "text": "Continue with the next task, then open the same URL again after 5 minutes have passed."
+        }
+      ],
+      "verify": "The plain object URL gives `AccessDenied`; the presigned URL opens the photo; after 5 minutes it returns XML `AccessDenied` with the message `Request has expired`."
+    },
+    {
+      "id": "lifecycle",
+      "title": "Add a lifecycle rule",
+      "goal": "Move uploads to cheaper storage after 30 and 90 days, expire them after a year and clean up old versions.",
+      "why": "Lifecycle rules run once a day. **Transition** actions change the storage class (Standard → Standard-IA has a 30-day minimum age); **expiration** deletes (on a versioned bucket it adds a delete marker); noncurrent-version actions clean up old versions, which otherwise you pay for forever.",
+      "steps": [
+        { "text": "Open your bucket → **Management** tab → **Create lifecycle rule**." },
+        {
+          "text": "Enter these values and choose **Create rule**.",
+          "fields": [
+            { "field": "Lifecycle rule name", "value": "lab-s3-archive-uploads" },
+            {
+              "field": "Choose a rule scope",
+              "value": "Limit the scope of this rule using one or more filters"
+            },
+            { "field": "Prefix", "value": "uploads/" },
+            {
+              "field": "Lifecycle rule actions",
+              "value": "Transition current versions, Expire current versions, Permanently delete noncurrent versions"
+            },
+            {
+              "field": "Transition current versions — Standard-IA",
+              "value": "30 days after object creation"
+            },
+            {
+              "field": "Transition current versions — Glacier Flexible Retrieval",
+              "value": "90 days after object creation"
+            },
+            { "field": "Expire current versions", "value": "365 days after object creation" },
+            {
+              "field": "Permanently delete noncurrent versions",
+              "value": "30 days after objects become noncurrent"
+            }
+          ],
+          "callout": {
+            "kind": "tip",
+            "text": "If the console asks you to acknowledge transition costs for small objects, select the checkbox. Objects under 128 KB are not moved to Standard-IA."
+          }
+        }
+      ],
+      "verify": "The **Lifecycle rules** table lists `lab-s3-archive-uploads` with status `Enabled`; open it to see the timeline: day 0 upload, day 30 Standard-IA, day 90 Glacier Flexible Retrieval, day 365 expire."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: upload an executable",
+      "goal": "Upload `setup.exe`, watch the function fail, and see Lambda retry the asynchronous event.",
+      "why": "For asynchronous invocations Lambda retries a failed event twice (about 1 and 2 minutes later), then drops it unless you configure an on-failure destination or a dead-letter queue. The object itself is stored either way: notifications happen after the write.",
+      "steps": [
+        { "text": "In the bucket, open `uploads/` and upload `setup.exe`." },
+        {
+          "text": "Wait about 3 minutes. In **Lambda** → `lab-s3-upload-logger` → **Monitor**, look at the **Error count and success rate** graph: errors appear."
+        },
+        {
+          "text": "Choose **View CloudWatch logs** and open the newest streams. Find `ValueError: Refusing executable upload: uploads/setup.exe` three times with the same **RequestId**: one attempt and two retries."
+        },
+        {
+          "text": "Upload `photo1.jpg` again to `uploads/`. It succeeds, and because versioning is on, the object's **Versions** tab now lists two versions."
+        }
+      ],
+      "verify": "The logs show three failed attempts for `setup.exe` with one RequestId; `setup.exe` is still in the bucket; `photo1.jpg` has two versions."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The bucket or the function isn't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Creating the bucket fails with `Bucket name already exists`.",
+      "cause": "Bucket names are global across all AWS accounts.",
+      "fix": "Make sure you replaced `ACCOUNT_ID` with your own 12-digit account ID."
+    },
+    {
+      "symptom": "Saving the bucket policy fails with `Policy has invalid resource` or a JSON error.",
+      "cause": "The placeholder is still there, the bucket name is misspelled, or a quote was lost while pasting.",
+      "fix": "Paste the policy again and replace only `REPLACE_WITH_BUCKET_NAME`, twice."
+    },
+    {
+      "symptom": "No log line appears after an upload.",
+      "cause": "The object wasn't under `uploads/`, or the event notification points to another function.",
+      "fix": "Upload into the `uploads/` folder and check **Properties** → **Event notifications** shows `lab-s3-new-uploads` with the right prefix and function."
+    },
+    {
+      "symptom": "Saving the event notification fails with `Unable to validate the following destination configurations`.",
+      "cause": "S3 couldn't add the invoke permission to the function, or the function is in another region.",
+      "fix": "Make sure the function is in `us-east-1`, wait ~10 seconds and save again."
+    },
+    {
+      "symptom": "The presigned URL fails with `SignatureDoesNotMatch` or is cut short.",
+      "cause": "Part of the long URL was lost when pasting.",
+      "fix": "Create a new presigned URL and paste it whole."
+    },
+    {
+      "symptom": "Saving the event notification fails with `Configurations overlap`.",
+      "cause": "Another notification on the bucket covers the same event types and prefix.",
+      "fix": "Delete or narrow the other notification: overlapping prefixes for the same event types aren't allowed."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**S3**: select your `lab-s3-uploads-` bucket, choose **Empty**, type `permanently delete` and confirm. This also removes old versions and delete markers. Then select it, choose **Delete**, type the bucket name and confirm (its policy, notification and lifecycle rule go with it)."
+    },
+    {
+      "text": "**Lambda** → **Functions**: select `lab-s3-upload-logger`, choose **Actions** → **Delete**, type `confirm` and choose **Delete**."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: select `/aws/lambda/lab-s3-upload-logger`, choose **Actions** → **Delete log group(s)** and confirm."
+    },
+    {
+      "text": "**IAM** → **Roles**: search for `lab-s3-upload-logger-role`, select it, choose **Delete**, type the role name and confirm. Then **Policies**: search for `AWSLambdaBasicExecutionRole-` policies created today for this function and delete them the same way."
+    },
+    {
+      "text": "Search for `lab-s3` in S3, Lambda, CloudWatch Logs and IAM to confirm nothing is left. The `aws/s3` key is AWS managed and free; leave it."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon S3",
+      "usage": "A few small objects and versions for a day, a few hundred requests",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "AWS KMS (aws/s3 AWS managed key)",
+      "usage": "A few requests, reduced by the bucket key",
+      "freeTier": true,
+      "cost": "$0.00 — AWS managed keys have no monthly fee; requests are in the free tier"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A handful of invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Amazon CloudWatch Logs",
+      "usage": "A few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Auditors want a record of every use of the key that encrypts your objects. Which default encryption meets that?",
+      "answer": "SSE-KMS: each use of the KMS key is a CloudTrail event, and access is controlled by the key policy. SSE-S3 keys are invisible to you."
+    },
+    {
+      "question": "A presigned URL created with a role's temporary credentials stops working after 40 minutes although you set 6 hours. Why?",
+      "answer": "A presigned URL can't outlive the credentials that signed it; the role session expired first."
+    },
+    {
+      "question": "Lifecycle rule: transition to Glacier Flexible Retrieval after 90 days. A version-enabled bucket keeps growing anyway. What's missing?",
+      "answer": "Actions for noncurrent versions (transition or permanently delete), and possibly expiring delete markers: overwritten versions are kept forever otherwise."
+    },
+    {
+      "question": "S3 invokes Lambda for new objects and the function fails. What happens to the event by default?",
+      "answer": "Lambda retries the asynchronous event twice, then discards it unless an on-failure destination or DLQ is configured."
+    },
+    {
+      "question": "How do you enforce encryption in transit for a bucket?",
+      "answer": "A bucket policy that denies all actions when `aws:SecureTransport` is `false`."
+    }
+  ],
+  "extensions": [
+    "Add an **On-failure destination** (an SQS queue `lab-s3-failed-uploads`) to the function's asynchronous configuration and upload `setup.exe` again.",
+    "Send the same events to **Amazon EventBridge** (bucket **Properties** → **Amazon EventBridge** → **On**) and write a rule that matches only `.jpg` keys.",
+    "Create a customer managed KMS key, make it the bucket's default and see who can still open presigned URLs."
+  ]
+}

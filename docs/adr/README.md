@@ -17,6 +17,8 @@ Write one when you change something in [architecture.md](../architecture.md) or
 | [0006](0006-green-apple-style-theme.md) | Green, Apple-style theme in tokens and one skin stylesheet | Colors changed by 0009 |
 | [0007](0007-adopt-autojobapplyer-template.md) | Start from the AutoJobApplyer template, on its own ports | Accepted |
 | [0008](0008-roadmaps-as-json-files.md) | Certification roadmaps are JSON files, drawn as a tree on a canvas | Extended by 0010 |
-| [0009](0009-pink-theme-and-top-navbar.md) | Pink theme and a top navbar | Accepted |
+| [0009](0009-pink-theme-and-top-navbar.md) | Pink theme and a top navbar | Colors changed by 0013 |
 | [0010](0010-certification-badge-and-theme.md) | Each roadmap hangs from its certification badge and wears its colors | Accepted |
 | [0011](0011-progress-in-the-roadmaps-service.md) | Learning progress lives in the roadmaps service | Accepted |
+| [0012](0012-lab-guides-as-json-in-a-drawer.md) | Hands-on lab guides are JSON files, shown in a service drawer | Accepted |
+| [0013](0013-dark-yellow-theme.md) | Dark yellow theme | Accepted |

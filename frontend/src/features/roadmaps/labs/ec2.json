@@ -1,0 +1,407 @@
+{
+  "service": "ec2",
+  "title": "Amazon EC2 — Self-healing web servers with an instance role, user data and Auto Scaling",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.10 if you clean up the same day (t3.micro instances are free-tier eligible)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A local bakery's order site runs on a couple of small servers that must configure themselves, read their settings from S3 without stored keys, and replace themselves if one dies. You'll write a launch template with user data and an IAM instance profile, launch a server from it, then let an Auto Scaling group keep two of them running across two Availability Zones and scale on CPU.",
+    "learn": [
+      "Give an instance AWS permissions with an IAM role and instance profile instead of access keys",
+      "Configure an instance at first boot with user data",
+      "Read instance metadata with IMDSv2 (session tokens)",
+      "Package settings in a launch template",
+      "Run an Auto Scaling group across Availability Zones with a target tracking policy",
+      "Watch Auto Scaling replace a terminated instance"
+    ],
+    "services": [
+      {
+        "name": "Amazon EC2",
+        "role": "Instances, launch template, security group, Auto Scaling group"
+      },
+      { "name": "AWS IAM", "role": "The role and instance profile the servers use to read S3" },
+      { "name": "Amazon S3", "role": "Holds the message every server reads at boot" },
+      { "name": "Amazon CloudWatch", "role": "CPU metric and the alarms behind target tracking" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/ec2/architecture.png",
+      "alt": "Your browser reaches web servers in two Availability Zones managed by an Auto Scaling group; each server reads its message from S3 using its instance role; CloudWatch CPU alarms drive scaling; a terminated instance is replaced."
+    },
+    "nodes": [
+      { "id": "learner", "label": "Your browser", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "asg",
+        "label": "lab-ec2-asg\n(min 1, desired 2, max 3)",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2AutoScaling",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "web-a",
+        "label": "lab-ec2-asg instance\nus-east-1a",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2Instance",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "lab-ec2-web-sg (HTTP 80)"]
+      },
+      {
+        "id": "web-b",
+        "label": "lab-ec2-asg instance\nus-east-1b",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2Instance",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "lab-ec2-web-sg (HTTP 80)"]
+      },
+      {
+        "id": "role",
+        "label": "lab-ec2-web-role\n(instance profile)",
+        "icon": "iam",
+        "diagramIcon": "aws.security.IAMRole",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "s3",
+        "label": "lab-ec2-config-<account ID>\nmessage.txt",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "cw",
+        "label": "CPU alarms\n(target 50%)",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchAlarm",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "web-a", "label": "HTTP GET (public IP)" },
+      { "from": "asg", "to": "web-a", "label": "Launch from template" },
+      { "from": "asg", "to": "web-b", "label": "Launch from template" },
+      { "from": "web-a", "to": "role", "label": "IMDSv2: role credentials" },
+      { "from": "web-a", "to": "s3", "label": "GetObject message.txt" },
+      { "from": "cw", "to": "asg", "label": "Scale out / in", "kind": "logs" },
+      { "from": "web-b", "to": "asg", "label": "Terminated → replaced", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to EC2, Auto Scaling, IAM, S3 and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "The account's **default VPC** in us-east-1 (it exists unless someone deleted it: **VPC** → **Your VPCs** shows one with **Default VPC** `Yes`).",
+    "Every resource in this lab is named `lab-ec2` or starts with `lab-ec2-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "Instances and public IPv4 addresses are billed by the hour outside the free tier. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "config-bucket",
+      "title": "Create the config bucket",
+      "goal": "Create a bucket with `message.txt`, the setting every server reads at boot.",
+      "why": "Servers that read settings from a central place at boot can be replaced at any time without hand-editing. S3 is the simplest such place.",
+      "steps": [
+        {
+          "text": "Choose your account name at the top right and copy the 12-digit **Account ID**. On your computer, create `message.txt` containing `Fresh bread daily - orders open until 18:00`.",
+          "callout": { "kind": "note", "text": "**Account ID** — 12 digits, e.g. `111122223333`." }
+        },
+        {
+          "text": "Open **S3** → **Create bucket**. Enter **Bucket name** `lab-ec2-config-ACCOUNT_ID` with your **Account ID**, leave all other settings as default and choose **Create bucket**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Bucket name** — e.g. `lab-ec2-config-111122223333`."
+          }
+        },
+        {
+          "text": "Open the bucket, choose **Upload** → **Add files**, pick `message.txt` and choose **Upload**."
+        }
+      ],
+      "verify": "The bucket lists `message.txt` at the top level (not inside a folder)."
+    },
+    {
+      "id": "instance-role",
+      "title": "Create the instance role",
+      "goal": "Create `lab-ec2-web-role`, trusted by EC2, that can read only `message.txt`.",
+      "why": "An **instance profile** is the container that attaches a role to an instance. The SDKs and CLI on the instance get the role's temporary credentials from the instance metadata service and refresh them automatically, so no keys live on the server. Creating an EC2 role in the console creates an instance profile with the same name.",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → **Create role**. Choose **Trusted entity type** `AWS service`, **Service or use case** `EC2`, use case `EC2`, and choose **Next**."
+        },
+        {
+          "text": "Don't select a policy: choose **Next**. Enter **Role name** `lab-ec2-web-role` and choose **Create role**."
+        },
+        {
+          "text": "Open `lab-ec2-web-role` → **Add permissions** → **Create inline policy** → **JSON**, paste this policy and replace `REPLACE_WITH_BUCKET_NAME` with your **Bucket name**.",
+          "code": {
+            "language": "json",
+            "title": "lab-ec2-read-config",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ReadMessage\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"s3:GetObject\",\n      \"Resource\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/message.txt\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Choose **Next**, enter **Policy name** `lab-ec2-read-config` and choose **Create policy**.",
+          "callout": {
+            "kind": "warning",
+            "text": "A new role can take ~10 seconds to be usable. The instances you launch next take longer than that to boot, so this is rarely a problem here."
+          }
+        }
+      ],
+      "verify": "The role's **Summary** shows an **Instance profile ARN** ending in `instance-profile/lab-ec2-web-role`, and **Permissions** lists `lab-ec2-read-config`."
+    },
+    {
+      "id": "security-group",
+      "title": "Create the web security group",
+      "goal": "Allow HTTP from anywhere to the web servers.",
+      "why": "Security groups are stateful firewalls on each instance: allow the request in and the response goes out automatically. No SSH rule is needed because nothing in this lab logs in to the servers.",
+      "steps": [
+        {
+          "text": "Open **EC2** → **Security Groups** (under **Network & Security**) → **Create security group**."
+        },
+        {
+          "text": "Enter these values and choose **Create security group**.",
+          "fields": [
+            { "field": "Security group name", "value": "lab-ec2-web-sg" },
+            { "field": "Description", "value": "HTTP to the lab web servers" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Inbound rule — Type", "value": "HTTP" },
+            { "field": "Inbound rule — Source", "value": "Anywhere-IPv4 (0.0.0.0/0)" }
+          ]
+        }
+      ],
+      "verify": "`lab-ec2-web-sg` lists one inbound rule, HTTP TCP 80 from `0.0.0.0/0`, and the default outbound rule allowing all traffic."
+    },
+    {
+      "id": "launch-template",
+      "title": "Write the launch template with user data",
+      "goal": "Create `lab-ec2-web-template` with the AMI, instance type, security group, instance profile, IMDSv2 and a boot script.",
+      "why": "**User data** runs once as root at first boot: here it installs a web server, reads metadata and the S3 message. **IMDSv2** requires a session token from a `PUT` before any metadata read, which blocks many SSRF attacks. A launch template captures all of this so a person or Auto Scaling launches identical servers.",
+      "steps": [
+        { "text": "Open **EC2** → **Launch Templates** → **Create launch template**." },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            { "field": "Launch template name", "value": "lab-ec2-web-template" },
+            { "field": "Auto Scaling guidance", "value": "Selected" },
+            {
+              "field": "Application and OS Images",
+              "value": "Quick Start → Amazon Linux → Amazon Linux 2023 AMI (64-bit x86)"
+            },
+            { "field": "Instance type", "value": "t3.micro (Free tier eligible)" },
+            { "field": "Key pair name", "value": "Don't include in launch template" },
+            { "field": "Subnet", "value": "Don't include in launch template" },
+            { "field": "Security groups", "value": "lab-ec2-web-sg" }
+          ]
+        },
+        {
+          "text": "Expand **Advanced details** and set these values.",
+          "fields": [
+            { "field": "IAM instance profile", "value": "lab-ec2-web-role" },
+            { "field": "Metadata accessible", "value": "Enabled" },
+            { "field": "Metadata version", "value": "V2 only (token required)" },
+            { "field": "Detailed CloudWatch monitoring", "value": "Disable" }
+          ]
+        },
+        {
+          "text": "Paste this script into **User data** (at the bottom of **Advanced details**), replace `REPLACE_WITH_BUCKET_NAME` with your **Bucket name**, then choose **Create launch template**.",
+          "code": {
+            "language": "bash",
+            "title": "User data",
+            "content": "#!/bin/bash\ndnf install -y httpd\nTOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H \"X-aws-ec2-metadata-token-ttl-seconds: 300\")\nmeta() { curl -s -H \"X-aws-ec2-metadata-token: $TOKEN\" \"http://169.254.169.254/latest/meta-data/$1\"; }\nINSTANCE_ID=$(meta instance-id)\nAZ=$(meta placement/availability-zone)\nROLE=$(meta iam/security-credentials/)\nMESSAGE=$(aws s3 cp s3://REPLACE_WITH_BUCKET_NAME/message.txt - --region us-east-1 2>&1)\ncat > /var/www/html/index.html <<EOF\n<h1>lab-ec2 bakery server</h1>\n<p>Instance: $INSTANCE_ID in $AZ</p>\n<p>Role: $ROLE</p>\n<p>Message: $MESSAGE</p>\nEOF\nsystemctl enable --now httpd"
+          }
+        }
+      ],
+      "verify": "**Launch Templates** lists `lab-ec2-web-template` with **Default version** `1`. Open it → **Advanced details** shows the instance profile, `Metadata version` `V2 only` and your user data."
+    },
+    {
+      "id": "launch-instance",
+      "title": "Launch one server from the template",
+      "goal": "Launch `lab-ec2-web-1` and open its page.",
+      "why": "Launching by hand first proves the template works before Auto Scaling launches many copies of it. The page shows what the server learned at boot: metadata through IMDSv2 and the S3 message through its role.",
+      "steps": [
+        {
+          "text": "Select `lab-ec2-web-template` → **Actions** → **Launch instance from template**. Under **Resource tags** choose **Add tag**, enter **Key** `Name`, **Value** `lab-ec2-web-1`. Under **Network settings**, choose **Subnet** in `us-east-1a`. Choose **Launch instance**."
+        },
+        {
+          "text": "Open **Instances**, select `lab-ec2-web-1` and wait for **Instance state** `Running` and **Status check** `3/3 checks passed` (2–3 minutes).",
+          "callout": {
+            "kind": "note",
+            "text": "**Public IPv4 address** — on the instance's **Details** tab, e.g. `3.91.20.15`."
+          }
+        },
+        {
+          "text": "In a browser tab, open `http://` followed by the **Public IPv4 address**.",
+          "callout": {
+            "kind": "tip",
+            "text": "Type `http://` yourself: the server has no HTTPS, and some browsers switch to `https://` and time out."
+          }
+        }
+      ],
+      "verify": "The page shows `lab-ec2 bakery server`, an instance ID like `i-0abc…` in `us-east-1a`, **Role** `lab-ec2-web-role` and **Message** `Fresh bread daily - orders open until 18:00`."
+    },
+    {
+      "id": "auto-scaling",
+      "title": "Create the Auto Scaling group",
+      "goal": "Keep two servers running across two AZs with a CPU target tracking policy.",
+      "why": "An Auto Scaling group keeps **desired** capacity between **min** and **max**, replaces unhealthy instances and spreads them across the AZs you pick. **Target tracking** creates CloudWatch alarms for you and adds or removes instances to keep the metric near the target, like a thermostat.",
+      "steps": [
+        { "text": "Open **EC2** → **Auto Scaling Groups** → **Create Auto Scaling group**." },
+        {
+          "text": "Enter **Auto Scaling group name** `lab-ec2-asg`, choose **Launch template** `lab-ec2-web-template`, **Version** `Default (1)`, and choose **Next**."
+        },
+        {
+          "text": "Under **Network**, choose the default **VPC** and, in **Availability Zones and subnets**, the default subnets in `us-east-1a` and `us-east-1b`. Choose **Next**."
+        },
+        {
+          "text": "On **Integrate with other services**, keep **No load balancer** and the default health checks. Choose **Next**."
+        },
+        {
+          "text": "Enter these values and choose **Next**.",
+          "fields": [
+            { "field": "Desired capacity", "value": "2" },
+            { "field": "Min desired capacity", "value": "1" },
+            { "field": "Max desired capacity", "value": "3" },
+            { "field": "Automatic scaling", "value": "Target tracking scaling policy" },
+            { "field": "Scaling policy name", "value": "lab-ec2-cpu-50" },
+            { "field": "Metric type", "value": "Average CPU utilization" },
+            { "field": "Target value", "value": "50" },
+            { "field": "Instance warmup", "value": "60 seconds" }
+          ]
+        },
+        {
+          "text": "Choose **Next** on notifications. On **Add tags**, add **Key** `Name`, **Value** `lab-ec2-asg-instance` (leave **Tag new instances** selected). Choose **Next**, then **Create Auto Scaling group**."
+        }
+      ],
+      "verify": "After 2–3 minutes, `lab-ec2-asg` → **Instance management** lists two instances `InService` and `Healthy`, one in each AZ. **Automatic scaling** shows `lab-ec2-cpu-50`; **CloudWatch** → **Alarms** shows two alarms named `TargetTracking-lab-ec2-asg-AlarmHigh-…` and `…AlarmLow-…`. Opening each instance's public IP shows its own instance ID and AZ."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: kill a server and its permission",
+      "goal": "Remove the role's S3 permission, terminate a server, and watch the group replace it with one that can't read S3.",
+      "why": "Auto Scaling heals capacity, not configuration: a replacement is only as good as the template and role behind it. Credentials from an instance profile carry whatever the role allows right now.",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → `lab-ec2-web-role` → **Permissions**, select `lab-ec2-read-config` and choose **Remove** → **Delete**."
+        },
+        {
+          "text": "Open **EC2** → **Instances**, select one `lab-ec2-asg-instance`, choose **Instance state** → **Terminate (delete) instance** → **Terminate (delete)**."
+        },
+        {
+          "text": "Open **Auto Scaling Groups** → `lab-ec2-asg` → **Activity**. Within a minute or two you see `Terminating EC2 instance` followed by `Launching a new EC2 instance` with the cause that an instance was taken out of service."
+        },
+        {
+          "text": "When the new instance is `InService`, open its public IP. The **Message** line now shows `An error occurred (AccessDenied) when calling the GetObject operation`."
+        },
+        {
+          "text": "Fix it: add the inline policy `lab-ec2-read-config` back to the role exactly as in the **Create the instance role** task. New instances read the message again; existing ones keep the error until replaced, because user data runs only at first boot."
+        }
+      ],
+      "verify": "The **Activity** history shows the termination and the replacement; the replacement's page shows the AccessDenied message while the role lacked the permission. The group is back at two `InService` instances."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The launch template, instances or Auto Scaling group aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "The page doesn't load (timeout).",
+      "cause": "The browser switched to HTTPS, the instance has no public IP, or `lab-ec2-web-sg` lacks the HTTP rule.",
+      "fix": "Type `http://` explicitly; check the instance's **Public IPv4 address** and the security group's inbound rule."
+    },
+    {
+      "symptom": "The page shows `Role:` empty and the message `Unable to locate credentials`.",
+      "cause": "The instance profile wasn't in the launch template, or IMDS was disabled.",
+      "fix": "Edit the template (**Actions** → **Modify template (Create new version)**), set **IAM instance profile** and **Metadata accessible** `Enabled`, make the new version the default and launch again."
+    },
+    {
+      "symptom": "The page shows `AccessDenied` from the start.",
+      "cause": "The inline policy has the wrong bucket name, or the user data still contains `REPLACE_WITH_BUCKET_NAME`.",
+      "fix": "Compare the bucket name in `lab-ec2-read-config` and in the template's user data with your **Bucket name**."
+    },
+    {
+      "symptom": "Saving the inline policy fails with a JSON or `Malformed policy` error.",
+      "cause": "The pasted JSON was changed while editing.",
+      "fix": "Paste it again and replace only the placeholder text."
+    },
+    {
+      "symptom": "The Auto Scaling group shows `Launching a new EC2 instance. Status Reason: ... not supported in your requested Availability Zone`.",
+      "cause": "The instance type isn't offered in one of the chosen AZs.",
+      "fix": "Edit the group and pick two other AZs such as `us-east-1c` and `us-east-1d`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**EC2** → **Auto Scaling Groups**: select `lab-ec2-asg`, choose **Actions** → **Delete**, type `delete` and confirm. This terminates its instances and deletes its scaling alarms."
+    },
+    {
+      "text": "**EC2** → **Instances**: select `lab-ec2-web-1`, choose **Instance state** → **Terminate (delete) instance** and confirm."
+    },
+    {
+      "text": "**EC2** → **Launch Templates**: select `lab-ec2-web-template`, choose **Actions** → **Delete template**, type `Delete` and confirm."
+    },
+    {
+      "text": "When all `lab-ec2` instances show `Terminated`, open **Security Groups**, select `lab-ec2-web-sg`, choose **Actions** → **Delete security groups** and confirm."
+    },
+    {
+      "text": "**IAM** → **Roles**: select `lab-ec2-web-role`, choose **Delete**, type the role name and confirm (its instance profile is deleted with it)."
+    },
+    {
+      "text": "**S3**: select your `lab-ec2-config-` bucket, choose **Empty**, type `permanently delete` and confirm; then **Delete**, type the bucket name and confirm."
+    },
+    {
+      "text": "Search for `lab-ec2` in EC2 (instances, launch templates, Auto Scaling groups, security groups), CloudWatch alarms, IAM and S3 to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon EC2",
+      "usage": "Up to 4 × t3.micro for about 1 hour",
+      "freeTier": true,
+      "cost": "About $0.01 per instance-hour outside the free tier"
+    },
+    {
+      "service": "Public IPv4 addresses",
+      "usage": "Up to 4 addresses for about 1 hour",
+      "freeTier": true,
+      "cost": "**$0.005 per address-hour** outside the free tier"
+    },
+    {
+      "service": "Amazon EBS (root volumes)",
+      "usage": "8 GiB gp3 per instance for about 1 hour",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    {
+      "service": "Auto Scaling, IAM, S3, CloudWatch alarms",
+      "usage": "1 group, 1 role, 1 object, 2 alarms",
+      "freeTier": true,
+      "cost": "$0.00 — Auto Scaling and IAM are free; the rest is in the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Code on an EC2 instance needs to read DynamoDB. Where should its credentials come from?",
+      "answer": "An IAM role attached through an instance profile; the SDK picks up the temporary credentials from instance metadata automatically."
+    },
+    {
+      "question": "You changed the user data in a launch template. Do running instances pick it up?",
+      "answer": "No. User data runs at first boot; only instances launched from the new template version run it (use an instance refresh to replace existing ones)."
+    },
+    {
+      "question": "What does IMDSv2 add over IMDSv1?",
+      "answer": "A session token obtained with a `PUT` request that must accompany every metadata read, which defends against SSRF and open-proxy attacks."
+    },
+    {
+      "question": "An Auto Scaling group has min 1, desired 2, max 3. You terminate one instance. What happens?",
+      "answer": "The group sees capacity below desired and launches a replacement to get back to 2."
+    },
+    {
+      "question": "Which scaling policy keeps average CPU near 50% without you writing alarms?",
+      "answer": "A target tracking scaling policy; it creates and manages the CloudWatch alarms."
+    }
+  ],
+  "extensions": [
+    "Put an Application Load Balancer in front of `lab-ec2-asg` and switch the group to **ELB** health checks (see the Elastic Load Balancing lab).",
+    "Change `message.txt`, then run an **Instance refresh** on the group and watch it replace instances one at a time.",
+    "Add a **scheduled action** that sets desired capacity to 1 at night and 2 in the morning."
+  ]
+}
