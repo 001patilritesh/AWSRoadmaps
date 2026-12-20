@@ -1,0 +1,200 @@
+{
+  "$comment": "Every current AWS certification, from AWS's official exam guides (checked 2026-12-20). Domains and weights are copied from each guide. A roadmap is 'ready' when data/<id>.json exists for the same code; the rest are open for contributors. Update this file when AWS releases a new exam version. scripts/fetch_exam_guides.py downloads every pdfUrl.",
+  "certifications": [
+    {
+      "code": "CLF-C02",
+      "name": "AWS Certified Cloud Practitioner",
+      "level": "foundational",
+      "badge": "clf-c02.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/cloud-practitioner-02/cloud-practitioner-02.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/cloud-practitioner-02/cloud-practitioner-02.pdf",
+      "domains": [
+        { "name": "Cloud Concepts", "weight": 24 },
+        { "name": "Security and Compliance", "weight": 30 },
+        { "name": "Cloud Technology and Services", "weight": 34 },
+        { "name": "Billing, Pricing, and Support", "weight": 12 }
+      ]
+    },
+    {
+      "code": "AIF-C01",
+      "name": "AWS Certified AI Practitioner",
+      "level": "foundational",
+      "badge": "aif-c01.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/ai-practitioner-01.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/ai-practitioner-01/ai-practitioner-01.pdf",
+      "domains": [
+        { "name": "Fundamentals of AI and ML", "weight": 20 },
+        { "name": "Fundamentals of GenAI", "weight": 24 },
+        { "name": "Applications of Foundation Models", "weight": 28 },
+        { "name": "Guidelines for Responsible AI", "weight": 14 },
+        { "name": "Security, Compliance, and Governance for AI Solutions", "weight": 14 }
+      ]
+    },
+    {
+      "code": "SAA-C03",
+      "name": "AWS Certified Solutions Architect - Associate",
+      "level": "associate",
+      "badge": "saa-c03.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-associate-03/solutions-architect-associate-03.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/solutions-architect-associate-03/solutions-architect-associate-03.pdf",
+      "domains": [
+        { "name": "Design Secure Architectures", "weight": 30 },
+        { "name": "Design Resilient Architectures", "weight": 26 },
+        { "name": "Design High-Performing Architectures", "weight": 24 },
+        { "name": "Design Cost-Optimized Architectures", "weight": 20 }
+      ]
+    },
+    {
+      "code": "DVA-C03",
+      "name": "AWS Certified Developer - Associate",
+      "level": "associate",
+      "badge": "dva-c03.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/developer-associate-03/developer-associate-03.pdf",
+      "domains": [
+        { "name": "Development with AWS Services", "weight": 30 },
+        { "name": "Security", "weight": 26 },
+        { "name": "Testing and Deployment", "weight": 22 },
+        { "name": "Troubleshooting and Optimization", "weight": 22 }
+      ]
+    },
+    {
+      "code": "SOA-C03",
+      "name": "AWS Certified CloudOps Engineer - Associate",
+      "level": "associate",
+      "badge": "soa-c03.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.pdf",
+      "domains": [
+        {
+          "name": "Monitoring, Logging, Analysis, Remediation, and Performance Optimization",
+          "weight": 22
+        },
+        { "name": "Reliability and Business Continuity", "weight": 22 },
+        { "name": "Deployment, Provisioning, and Automation", "weight": 22 },
+        { "name": "Security and Compliance", "weight": 16 },
+        { "name": "Networking and Content Delivery", "weight": 18 }
+      ]
+    },
+    {
+      "code": "DEA-C01",
+      "name": "AWS Certified Data Engineer - Associate",
+      "level": "associate",
+      "badge": "dea-c01.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/data-engineer-associate-01/data-engineer-associate-01.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/data-engineer-associate-01/data-engineer-associate-01.pdf",
+      "domains": [
+        { "name": "Data Ingestion and Transformation", "weight": 34 },
+        { "name": "Data Store Management", "weight": 26 },
+        { "name": "Data Operations and Support", "weight": 22 },
+        { "name": "Data Security and Governance", "weight": 18 }
+      ]
+    },
+    {
+      "code": "MLA-C02",
+      "name": "AWS Certified Machine Learning Engineer - Associate",
+      "level": "associate",
+      "badge": "mla-c02.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/machine-learning-engineer-associate-02/machine-learning-engineer-associate-02.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/machine-learning-engineer-associate-02/machine-learning-engineer-associate-02.pdf",
+      "domains": [
+        { "name": "Data Preparation for ML and AI", "weight": 28 },
+        { "name": "ML Model and Foundation Model (FM) Development", "weight": 24 },
+        { "name": "Deployment and Orchestration of ML and AI Workflows", "weight": 24 },
+        { "name": "Operating, Monitoring, and Securing ML and AI Solutions", "weight": 24 }
+      ]
+    },
+    {
+      "code": "SAP-C03",
+      "name": "AWS Certified Solutions Architect - Professional",
+      "level": "professional",
+      "badge": "sap-c03.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.pdf",
+      "domains": [
+        { "name": "Architecture Design and Implementation Built for the Cloud", "weight": 25 },
+        { "name": "Security, Compliance, and Governance", "weight": 25 },
+        { "name": "Cost-Optimized Architecture Design", "weight": 15 },
+        { "name": "Resilience, Migration, and Business Continuity", "weight": 15 },
+        { "name": "Operational Excellence and Automation", "weight": 20 }
+      ]
+    },
+    {
+      "code": "DOP-C02",
+      "name": "AWS Certified DevOps Engineer - Professional",
+      "level": "professional",
+      "badge": "dop-c02.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.pdf",
+      "domains": [
+        { "name": "SDLC Automation", "weight": 22 },
+        { "name": "Configuration Management and IaC", "weight": 17 },
+        { "name": "Resilient Cloud Solutions", "weight": 15 },
+        { "name": "Monitoring and Logging", "weight": 15 },
+        { "name": "Incident and Event Response", "weight": 14 },
+        { "name": "Security and Compliance", "weight": 17 }
+      ]
+    },
+    {
+      "code": "AIP-C01",
+      "name": "AWS Certified Generative AI Developer - Professional",
+      "level": "professional",
+      "badge": "aip-c01.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/ai-professional-01/ai-professional-01.pdf",
+      "domains": [
+        { "name": "Foundation Model Integration, Data Management, and Compliance", "weight": 31 },
+        { "name": "Implementation and Integration", "weight": 26 },
+        { "name": "AI Safety, Security, and Governance", "weight": 20 },
+        { "name": "Operational Efficiency and Optimization for GenAI Applications", "weight": 12 },
+        { "name": "Testing, Validation, and Troubleshooting", "weight": 11 }
+      ]
+    },
+    {
+      "code": "SCS-C03",
+      "name": "AWS Certified Security - Specialty",
+      "level": "specialty",
+      "badge": "scs-c03.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/security-specialty-03/security-specialty-03.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/security-specialty-03/security-specialty-03.pdf",
+      "domains": [
+        { "name": "Detection", "weight": 16 },
+        { "name": "Incident Response", "weight": 14 },
+        { "name": "Infrastructure Security", "weight": 18 },
+        { "name": "Identity and Access Management", "weight": 20 },
+        { "name": "Data Protection", "weight": 18 },
+        { "name": "Security Foundations and Governance", "weight": 14 }
+      ]
+    },
+    {
+      "code": "ANS-C01",
+      "name": "AWS Certified Advanced Networking - Specialty",
+      "level": "specialty",
+      "badge": "ans-c01.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/advanced-networking-specialty-01/advanced-networking-specialty-01.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/advanced-networking-specialty-01/advanced-networking-specialty-01.pdf",
+      "note": "Retires December 31, 2026",
+      "domains": [
+        { "name": "Network Design", "weight": 30 },
+        { "name": "Network Implementation", "weight": 26 },
+        { "name": "Network Management and Operation", "weight": 20 },
+        { "name": "Network Security, Compliance, and Governance", "weight": 24 }
+      ]
+    },
+    {
+      "code": "AIB-C01",
+      "name": "AWS Certified AI Business Strategist",
+      "level": "business",
+      "badge": "aib-c01.png",
+      "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-business-strategist-01/ai-business-strategist-01.html",
+      "pdfUrl": "https://docs.aws.amazon.com/pdfs/aws-certification/latest/ai-business-strategist-01/ai-business-strategist-01.pdf",
+      "note": "Beta exam",
+      "domains": [
+        { "name": "AI Fundamentals and Literacy", "weight": 24 },
+        { "name": "AI Strategy and Business Value Creation", "weight": 28 },
+        { "name": "AI Governance and Responsible AI Leadership", "weight": 24 },
+        { "name": "Business Readiness, Leadership, and AI Transformation", "weight": 24 }
+      ]
+    }
+  ]
+}

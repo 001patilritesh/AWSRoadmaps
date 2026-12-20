@@ -1,0 +1,27 @@
+name: Lab guide
+description: Claim, request or fix a hands-on console lab for a service.
+title: "Lab: <service id>"
+labels: ["lab", "content"]
+body:
+  - type: input
+    id: service
+    attributes:
+      label: Service id
+      description: The service's `id` in the roadmap JSON, e.g. `cognito`.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is this?
+      options:
+        - I will write this lab
+        - Please add this lab
+        - A step in an existing lab is wrong or outdated
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: For a wrong step, say which step, what the console shows now, and the region.

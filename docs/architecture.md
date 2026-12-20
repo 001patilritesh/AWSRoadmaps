@@ -204,6 +204,9 @@ Rules:
    [ADR 0013](adr/0013-dark-yellow-theme.md)).
 9. **Announcing things.** Confirmations and errors are a `toast` (sonner). Animations come from
    `src/app/motion.css`, always with `motion-safe:`.
+10. **Public pages.** Everything needs a session except the pages listed in `src/proxy.ts`. The
+    landing page lives in `app/(marketing)/` and is served at `/` to signed-out visitors; SEO
+    metadata reads `src/lib/site.ts` ([ADR 0015](adr/0015-open-source-landing-and-certification-catalog.md)).
 
 ---
 

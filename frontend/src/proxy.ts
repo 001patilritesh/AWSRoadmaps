@@ -10,11 +10,26 @@ import { ACCESS_COOKIE, SESSION_HINT_COOKIE } from "@/lib/auth/cookie-names";
  * 3. Page guard: signed-out users are sent to /login (except on public pages such as the
  *    email-verification page); signed-in users skip the guest-only pages (/login, /register,
  *    /forgot-password).
+ * 4. Landing page: signed-out visitors (and search engines) get the landing page at "/", so the
+ *    site's home URL is public; signed-in users get their Home there.
  */
 
+/** The public landing page (app/(marketing)/welcome), served at "/" when signed out. */
+const LANDING_PAGE = "/welcome";
 const GUEST_ONLY_PAGES = new Set(["/login", "/register", "/forgot-password"]);
-/** Reachable signed in or out: entering an emailed verification code. */
-const PUBLIC_PAGES = new Set([...GUEST_ONLY_PAGES, "/verify-email"]);
+/**
+ * Reachable signed in or out: entering an emailed verification code, the landing page, and the
+ * files search engines and link previews read (app/robots.ts, sitemap.ts, opengraph-image.tsx).
+ */
+const PUBLIC_PAGES = new Set([
+  ...GUEST_ONLY_PAGES,
+  "/verify-email",
+  LANDING_PAGE,
+  "/robots.txt",
+  "/sitemap.xml",
+  "/opengraph-image",
+  "/manifest.webmanifest",
+]);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const BACKEND_API_PREFIX = "/api/v1/";
 
@@ -51,6 +66,10 @@ function handlePage(request: NextRequest): NextResponse {
   const { pathname, search } = request.nextUrl;
   const hasSession = request.cookies.has(ACCESS_COOKIE) || request.cookies.has(SESSION_HINT_COOKIE);
   const isPublic = PUBLIC_PAGES.has(pathname);
+
+  if (pathname === "/" && !hasSession) {
+    return NextResponse.rewrite(new URL(LANDING_PAGE, request.url));
+  }
 
   if (!isPublic && !hasSession) {
     const login = new URL("/login", request.url);

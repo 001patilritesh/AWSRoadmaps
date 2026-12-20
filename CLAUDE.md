@@ -51,3 +51,12 @@ Environment notes:
 - Learning progress lives in the roadmaps service (`services/roadmaps/`, ADR 0011): `PUT`/`DELETE
   /api/v1/progress/<roadmap>/services/<service>` marks a service explored, `GET /api/v1/activity?tz=` feeds the
   activity calendar on Home. The frontend reaches it through rewrites in `next.config.ts`.
+- Open source (MIT, ADR 0015). Every current AWS certification is listed in
+  `frontend/src/features/roadmaps/data/certifications.json` (from AWS's official exam guides: domains, weights,
+  guide and PDF URLs, badge); a roadmap is *ready* when `data/<id>.json` has the same code, otherwise *wanted*.
+  Roadmaps and labs use **only** the official exam guide (`docs/syllabus/README.md`;
+  `py -I scripts\fetch_exam_guides.py` downloads the PDFs into git-ignored `docs/syllabus/pdfs/`). Build a
+  roadmap with the `aws-roadmap-json` skill. Both skills ship as the `aws-roadmaps` plugin (`.claude-plugin/`).
+- The public landing page is `frontend/src/app/(marketing)/welcome`; `src/proxy.ts` serves it at `/` to signed-out
+  visitors. SEO: `app/robots.ts`, `sitemap.ts`, `manifest.ts`, `opengraph-image.tsx`, `src/lib/site.ts`
+  (`NEXT_PUBLIC_SITE_URL`). Contributor docs: `README.md`, `CONTRIBUTING.md`, `NOTICE.md`, `.github/`.

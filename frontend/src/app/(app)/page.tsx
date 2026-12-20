@@ -11,7 +11,7 @@ export default function HomePage() {
     <div className="mx-auto w-full max-w-5xl">
       <PageHeader
         title="Your AWS roadmap"
-        description="AWS certifications come in four levels. Pick where you are, and follow the path from there."
+        description="Every AWS certification, level by level. Open a ready roadmap, or help build one that is still wanted."
       />
       <ActivityCalendar />
       <CertificationLevels />

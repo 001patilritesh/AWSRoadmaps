@@ -1,11 +1,16 @@
+type WallpaperProps = {
+  /** "fixed" fills the viewport (sign-in pages); "absolute" fills its positioned parent (a hero). */
+  position?: "fixed" | "absolute";
+};
+
 /** Rolling hills behind the sign-in pages. Colors are theme tokens, so it has a night mode. */
-export function Wallpaper() {
+export function Wallpaper({ position = "fixed" }: WallpaperProps) {
   return (
     <svg
       aria-hidden
       viewBox="0 0 1440 900"
       preserveAspectRatio="xMidYMax slice"
-      className="pointer-events-none fixed inset-0 -z-10 size-full bg-(--wallpaper-sky)"
+      className={`pointer-events-none ${position} inset-0 -z-10 size-full bg-(--wallpaper-sky)`}
     >
       <defs>
         {[1, 2, 3, 4].map((n) => (

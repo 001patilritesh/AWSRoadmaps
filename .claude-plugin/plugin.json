@@ -1,0 +1,11 @@
+{
+  "name": "aws-roadmaps",
+  "version": "1.0.0",
+  "description": "Skills that write AWS Roadmaps content consistently: aws-roadmap-json (a certification roadmap from its official exam guide) and aws-lab-guide-json (a click-by-click AWS console lab).",
+  "author": { "name": "AWS Roadmaps contributors", "url": "https://github.com/001patilritesh/AWSRoadmaps" },
+  "homepage": "https://github.com/001patilritesh/AWSRoadmaps",
+  "repository": "https://github.com/001patilritesh/AWSRoadmaps",
+  "license": "MIT",
+  "keywords": ["aws", "certification", "roadmap", "labs"],
+  "skills": ["./.claude/skills/aws-lab-guide-json/", "./.claude/skills/aws-roadmap-json/"]
+}

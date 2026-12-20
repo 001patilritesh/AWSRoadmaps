@@ -1,6 +1,20 @@
-/** The four levels of AWS certification, from first step to deepest. */
+/** Every level of AWS certification, in display order. */
+export const LEVEL_IDS = [
+  "foundational",
+  "associate",
+  "professional",
+  "specialty",
+  "business",
+] as const;
+
+export type LevelId = (typeof LEVEL_IDS)[number];
+
+/**
+ * The levels of AWS certification: four technical steps, from first to deepest, then the
+ * business track, which stands apart from them.
+ */
 export type CertificationLevel = {
-  id: "foundational" | "associate" | "professional" | "specialty";
+  id: LevelId;
   name: string;
   summary: string;
 };
@@ -24,6 +38,11 @@ export const CERTIFICATION_LEVELS: readonly CertificationLevel[] = [
   {
     id: "specialty",
     name: "Specialty",
-    summary: "Deep knowledge of one area, such as security or machine learning.",
+    summary: "Deep knowledge of one area, such as security or networking.",
+  },
+  {
+    id: "business",
+    name: "Business",
+    summary: "For people who shape AI strategy and adoption alongside technical teams.",
   },
 ];

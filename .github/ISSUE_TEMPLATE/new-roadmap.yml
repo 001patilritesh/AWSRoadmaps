@@ -1,0 +1,52 @@
+name: New roadmap
+description: Claim or request the roadmap for an AWS certification.
+title: "Roadmap: <EXAM-CODE> <certification name>"
+labels: ["roadmap", "help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping build a roadmap! Roadmaps are built **only from AWS's official exam guide**
+        (see [docs/syllabus](https://github.com/001patilritesh/AWSRoadmaps/blob/main/docs/syllabus/README.md))
+        and follow [CONTRIBUTING.md](https://github.com/001patilritesh/AWSRoadmaps/blob/main/CONTRIBUTING.md#build-a-roadmap).
+  - type: dropdown
+    id: exam
+    attributes:
+      label: Certification
+      options:
+        - CLF-C02 Cloud Practitioner
+        - AIF-C01 AI Practitioner
+        - SAA-C03 Solutions Architect - Associate
+        - SOA-C03 CloudOps Engineer - Associate
+        - DEA-C01 Data Engineer - Associate
+        - MLA-C02 Machine Learning Engineer - Associate
+        - SAP-C03 Solutions Architect - Professional
+        - DOP-C02 DevOps Engineer - Professional
+        - AIP-C01 Generative AI Developer - Professional
+        - SCS-C03 Security - Specialty
+        - ANS-C01 Advanced Networking - Specialty
+        - AIB-C01 AI Business Strategist
+        - Other (a new exam version)
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Are you building it?
+      options:
+        - Yes, assign it to me
+        - No, I am requesting it
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: Stages you have in mind (optional)
+      description: The learning order you plan, stage by stage, before you write the JSON.
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Rules
+      options:
+        - label: I will use only the official AWS exam guide and AWS documentation, and no real exam questions.
+          required: true

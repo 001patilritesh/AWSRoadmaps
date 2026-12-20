@@ -27,3 +27,6 @@ Thumbs.db
 
 # Local dev runtime state (scripts/dev.ps1: logs and pid files)
 .dev/
+
+# Official AWS exam guide PDFs (AWS-owned; fetch with scripts/fetch_exam_guides.py)
+docs/syllabus/pdfs/

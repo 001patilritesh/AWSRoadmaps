@@ -22,3 +22,4 @@ Write one when you change something in [architecture.md](../architecture.md) or
 | [0011](0011-progress-in-the-roadmaps-service.md) | Learning progress lives in the roadmaps service | Accepted |
 | [0012](0012-lab-guides-as-json-in-a-drawer.md) | Hands-on lab guides are JSON files, shown in a service drawer | Accepted |
 | [0013](0013-dark-yellow-theme.md) | Dark yellow theme | Accepted |
+| [0015](0015-open-source-landing-and-certification-catalog.md) | Open source, a public landing page, and a catalog of every certification | Accepted |

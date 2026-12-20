@@ -1,0 +1,15 @@
+{
+  "name": "aws-roadmaps",
+  "description": "Claude Code skills for contributing to AWS Roadmaps: build certification roadmaps and hands-on lab guides from the official AWS exam guides, in the project's JSON formats.",
+  "owner": { "name": "AWS Roadmaps contributors", "url": "https://github.com/001patilritesh/AWSRoadmaps" },
+  "plugins": [
+    {
+      "name": "aws-roadmaps",
+      "source": "./",
+      "description": "Skills that write AWS Roadmaps content consistently: aws-roadmap-json (a certification roadmap from its official exam guide) and aws-lab-guide-json (a click-by-click AWS console lab).",
+      "version": "1.0.0",
+      "category": "education",
+      "tags": ["aws", "certification", "learning", "labs"]
+    }
+  ]
+}

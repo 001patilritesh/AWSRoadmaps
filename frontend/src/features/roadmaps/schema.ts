@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { LEVEL_IDS } from "./levels";
+
 /**
  * The shape of one certification roadmap file in `data/<id>.json`. A new certification is a new
  * JSON file registered in `registry.ts`; nothing else changes. Files are checked against this
@@ -33,7 +35,7 @@ export const roadmapSchema = z
     id,
     code: z.string().min(1),
     name: z.string().min(1),
-    level: z.enum(["foundational", "associate", "professional", "specialty"]),
+    level: z.enum(LEVEL_IDS),
     summary: z.string().min(1),
     examGuideUrl: z.url(),
     /**
