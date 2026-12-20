@@ -2,7 +2,7 @@ fastapi[standard]>=0.165
 sqlalchemy>=2.1
 alembic>=1.20
 psycopg[binary]>=3.3
-pydantic-settings>=2.16
+pydantic-settings>=2.16.4
 # auth
 pyjwt[crypto]>=2.10
 argon2-cffi>=25.1
