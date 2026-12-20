@@ -1,5 +1,5 @@
 fastapi[standard]>=0.165
-sqlalchemy>=2.1
+sqlalchemy>=2.1.10
 alembic>=1.20
 psycopg[binary]>=3.3
 pydantic-settings>=2.16
