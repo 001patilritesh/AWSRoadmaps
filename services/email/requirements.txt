@@ -1,4 +1,4 @@
 fastapi[standard]>=0.165
-pydantic-settings>=2.16
+pydantic-settings>=2.16.4
 # retries with backoff for transient SMTP failures (docs/architecture.md §7)
 tenacity>=9.1
