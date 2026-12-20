@@ -1,13 +1,26 @@
+"use client";
+
 import Image from "next/image";
 import Link from "next/link";
+import { useCallback } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useQuery } from "@/lib/use-query";
 
+import { listProgress } from "../api";
+import { tallyFromCount, type Tally } from "../progress";
 import { ROADMAPS } from "../registry";
 
-/** One card per configured roadmap (features/roadmaps/data/*.json), with its badge and color. */
+/**
+ * One card per configured roadmap (features/roadmaps/data/*.json), with its badge, its color and
+ * how far the user has got.
+ */
 export function RoadmapList() {
+  const load = useCallback((signal: AbortSignal) => listProgress(signal), []);
+  const { data: summaries } = useQuery(load);
+  const exploredById = new Map(summaries?.map((s) => [s.roadmap_id, s.explored_count]));
+
   return (
     <ul className="grid gap-4 sm:grid-cols-2">
       {ROADMAPS.map((roadmap) => {
@@ -39,6 +52,11 @@ export function RoadmapList() {
                     <CardDescription>
                       {roadmap.stages.length} stages · {serviceCount} services
                     </CardDescription>
+                    {summaries && (
+                      <CardProgress
+                        explored={tallyFromCount(roadmap, exploredById.get(roadmap.id) ?? 0)}
+                      />
+                    )}
                   </div>
                 </CardHeader>
               </Card>
@@ -47,5 +65,31 @@ export function RoadmapList() {
         );
       })}
     </ul>
+  );
+}
+
+/** A thin bar in the certification's color, and the count in words. */
+function CardProgress({ explored }: { explored: Tally }) {
+  return (
+    <div className="space-y-1 pt-1">
+      <div
+        role="progressbar"
+        aria-label="Services explored"
+        aria-valuemin={0}
+        aria-valuemax={explored.total}
+        aria-valuenow={explored.explored}
+        className="h-1.5 overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className="h-full rounded-full bg-[var(--cert)]"
+          style={{ width: `${explored.percent}%` }}
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {explored.isComplete
+          ? "Complete: every service explored"
+          : `${explored.explored} of ${explored.total} explored · ${explored.percent}%`}
+      </p>
+    </div>
   );
 }

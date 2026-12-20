@@ -65,6 +65,7 @@ $npm = if (Test-Path 'E:\nodejs\npm.cmd') { 'E:\nodejs\npm.cmd' } else { (Get-Co
 $components = @(
     (New-PythonService 'email' 8102),
     (New-PythonService 'auth' 8101 @('postgres')),
+    (New-PythonService 'roadmaps' 8103 @('postgres')),
     [pscustomobject]@{
         Name = 'frontend'; Port = 3100; Needs = @(); WorkDir = $root
         Exe = $npm

@@ -8,7 +8,7 @@ A website with step-by-step roadmaps to AWS certifications. Read and follow thes
 
 Key rules (summary — the docs are authoritative):
 
-1. Each backend service lives in `services/<name>/` (today: `auth`, `email`; next: `roadmaps`) and has its own
+1. Each backend service lives in `services/<name>/` (today: `auth`, `email`, `roadmaps`) and has its own
    `.venv`, `.env`, database + role, Alembic history and tests. Services never touch another service's database.
 2. Features live in `services/<name>/app/modules/<feature>/` as `router → service → repository`.
    Routers hold no business logic; services never import FastAPI or build SQL; repositories never commit.
@@ -25,10 +25,11 @@ Key rules (summary — the docs are authoritative):
 Environment notes:
 
 - Python 3.15 venv per service: `services\<name>\.venv`. Node is managed by nvm-windows (`E:\nvm`, active at `E:\nodejs`).
-- Local PostgreSQL 17 service `postgresql-x64-17`. Database `roadmaps_auth` (role `roadmaps_auth`).
+- Local PostgreSQL 17 service `postgresql-x64-17`. Databases `roadmaps_auth` (role `roadmaps_auth`) and
+  `roadmaps` (role `roadmaps`, the roadmaps service).
   `db\setup_db.ps1` provisions every service from its `.env` (asks for the `postgres` password).
 - Ports (own range, so AutoJobApplyer can run at the same time): frontend 3100, auth-service 8101,
-  email-service 8102, roadmaps-service 8103 (planned). See `.claude/launch.json`. ADR 0007.
+  email-service 8102, roadmaps-service 8103. See `.claude/launch.json`. ADR 0007.
 - `scripts\dev.ps1` starts the whole project in the background and waits for health checks
   (`-Status`, `-Stop`, `-Restart`, `-Only <names>`; logs in `.dev\logs\`).
 - The email service has no database; it sends via Gmail SMTP when `EMAIL_BACKEND=smtp` (app password in
@@ -37,5 +38,10 @@ Environment notes:
   `RATE_LIMITS_ENABLED=false` turns them off locally.
 - Roadmaps are JSON, one file per certification: `frontend/src/features/roadmaps/data/<id>.json` (shape in `schema.ts`,
   listed in `registry.ts`), drawn at `/roadmaps/<id>`. Service icons go in `frontend/public/aws-icons/<icon>.svg`
-  (official AWS Architecture Icons; missing ones show initials). Each file names its certification `badge`
+  (official AWS Architecture Icons; missing ones show initials). After adding services, run
+  `python -I scripts\import_aws_icons.py <AWS icons PowerPoint toolkit .zip>`: it matches services by name, and
+  `data/icon-labels.json` holds the deck's spelling where it differs (`null`: no icon in the deck). Each file names its certification `badge`
   (`frontend/public/cert-badges/<file>`, the root of the tree) and `theme` colors taken from it. ADR 0008, 0010.
+- Learning progress lives in the roadmaps service (`services/roadmaps/`, ADR 0011): `PUT`/`DELETE
+  /api/v1/progress/<roadmap>/services/<service>` marks a service explored, `GET /api/v1/activity?tz=` feeds the
+  activity calendar on Home. The frontend reaches it through rewrites in `next.config.ts`.

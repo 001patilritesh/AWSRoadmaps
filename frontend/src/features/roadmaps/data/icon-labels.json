@@ -1,0 +1,7 @@
+{
+  "cli": "AWS Command Line Interface (AWS CLI)",
+  "ebs": "Amazon Elastic Block Store (Amazon EBS)",
+  "rds": "Amazon Relational Database Service (Amazon RDS)",
+  "sam": null,
+  "kiro": null
+}

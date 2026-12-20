@@ -4,15 +4,28 @@
     {
       "name": "frontend",
       "runtimeExecutable": "E:\\nodejs\\npm.cmd",
-      "runtimeArgs": ["--prefix", "frontend", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "frontend",
+        "run",
+        "dev"
+      ],
       "port": 3100
     },
     {
       "name": "auth-service",
       "runtimeExecutable": "services\\auth\\.venv\\Scripts\\python.exe",
       "runtimeArgs": [
-        "-m", "uvicorn", "app.main:app", "--reload", "--port", "8101",
-        "--app-dir", "services\\auth", "--reload-dir", "services\\auth\\app"
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--reload",
+        "--port",
+        "8101",
+        "--app-dir",
+        "services\\auth",
+        "--reload-dir",
+        "services\\auth\\app"
       ],
       "port": 8101,
       "url": "http://localhost:8101"
@@ -21,11 +34,37 @@
       "name": "email-service",
       "runtimeExecutable": "services\\email\\.venv\\Scripts\\python.exe",
       "runtimeArgs": [
-        "-m", "uvicorn", "app.main:app", "--reload", "--port", "8102",
-        "--app-dir", "services\\email", "--reload-dir", "services\\email\\app"
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--reload",
+        "--port",
+        "8102",
+        "--app-dir",
+        "services\\email",
+        "--reload-dir",
+        "services\\email\\app"
       ],
       "port": 8102,
       "url": "http://localhost:8102"
+    },
+    {
+      "name": "roadmaps-service",
+      "runtimeExecutable": "services\\roadmaps\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": [
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--reload",
+        "--port",
+        "8103",
+        "--app-dir",
+        "services\\roadmaps",
+        "--reload-dir",
+        "services\\roadmaps\\app"
+      ],
+      "port": 8103,
+      "url": "http://localhost:8103"
     }
   ]
 }

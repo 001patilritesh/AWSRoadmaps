@@ -7,6 +7,8 @@ import type { NextConfig } from "next";
 //   src/app/api/auth/*, which keep tokens in cookies. Only its signed-in resources
 //   (/users, /auth/sessions, /auth/password/change) are rewritten.
 const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL ?? "http://127.0.0.1:8101";
+// Each user's learning progress and activity (ADR 0011).
+const ROADMAPS_SERVICE_URL = process.env.ROADMAPS_SERVICE_URL ?? "http://127.0.0.1:8103";
 
 const nextConfig: NextConfig = {
   // The dev badge covers the account button and the phone tab bar; error overlays still show.
@@ -23,6 +25,12 @@ const nextConfig: NextConfig = {
   },
   async rewrites() {
     return [
+      { source: "/api/v1/progress", destination: `${ROADMAPS_SERVICE_URL}/api/v1/progress` },
+      {
+        source: "/api/v1/progress/:path*",
+        destination: `${ROADMAPS_SERVICE_URL}/api/v1/progress/:path*`,
+      },
+      { source: "/api/v1/activity", destination: `${ROADMAPS_SERVICE_URL}/api/v1/activity` },
       { source: "/api/v1/users/:path*", destination: `${AUTH_SERVICE_URL}/api/v1/users/:path*` },
       // Signed-in account APIs on the auth service (Bearer-protected, no tokens in responses).
       { source: "/api/v1/auth/sessions", destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions` },

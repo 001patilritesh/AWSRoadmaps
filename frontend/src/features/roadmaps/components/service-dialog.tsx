@@ -1,10 +1,16 @@
 "use client";
 
+import { CheckIcon, Loader2Icon } from "lucide-react";
+
+import { cn } from "cn";
+
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -17,11 +23,29 @@ type ServiceDialogProps = {
   roadmap: Roadmap;
   service: RoadmapService | null;
   icons: ReadonlySet<string>;
+  /** When the user explored this service (ISO time), if they did. */
+  exploredAt?: string;
+  /** Progress has loaded, so the explored toggle can be used. */
+  canTrack: boolean;
+  isSaving: boolean;
+  /** Gets the button's centre on screen, where the celebration starts. */
+  onToggleExplored: (origin: { x: number; y: number }) => void;
   onClose: () => void;
 };
 
-/** What to learn about one service, and which exam domains test it. */
-export function ServiceDialog({ roadmap, service, icons, onClose }: ServiceDialogProps) {
+const EXPLORED_DATE = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
+/** What to learn about one service, which exam domains test it, and marking it as explored. */
+export function ServiceDialog({
+  roadmap,
+  service,
+  icons,
+  exploredAt,
+  canTrack,
+  isSaving,
+  onToggleExplored,
+  onClose,
+}: ServiceDialogProps) {
   const category = service ? roadmap.categories[service.category] : undefined;
   const domains = roadmap.domains.filter((d) => service?.domains.includes(d.id));
 
@@ -66,6 +90,35 @@ export function ServiceDialog({ roadmap, service, icons, onClose }: ServiceDialo
                 ))}
               </div>
             </section>
+            <DialogFooter className="items-center sm:justify-between">
+              <p className="text-sm text-muted-foreground" aria-live="polite">
+                {exploredAt
+                  ? `Explored on ${EXPLORED_DATE.format(new Date(exploredAt))}`
+                  : canTrack
+                    ? "Not explored yet"
+                    : "Progress tracking is unavailable right now"}
+              </p>
+              <Button
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onToggleExplored({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+                }}
+                disabled={!canTrack || isSaving}
+                variant={exploredAt ? "outline" : "default"}
+                aria-pressed={exploredAt !== undefined}
+              >
+                {isSaving ? (
+                  <Loader2Icon aria-hidden className="animate-spin" />
+                ) : (
+                  <CheckIcon
+                    key={exploredAt ? "explored" : "not-explored"}
+                    aria-hidden
+                    className={cn(exploredAt && "motion-safe:animate-pop")}
+                  />
+                )}
+                {exploredAt ? "Mark as not explored" : "Mark as explored"}
+              </Button>
+            </DialogFooter>
           </>
         )}
       </DialogContent>

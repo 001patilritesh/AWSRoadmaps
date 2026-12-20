@@ -1,26 +1,22 @@
 "use client";
 
-import {
-  ChevronDownIcon,
-  ChevronsDownUpIcon,
-  ChevronsUpDownIcon,
-  MaximizeIcon,
-  MinusIcon,
-  PlusIcon,
-} from "lucide-react";
-import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { toast } from "sonner";
 
-import { cn } from "cn";
+import { burstConfetti } from "@/lib/confetti";
 
-import { Button } from "@/components/ui/button";
-
-import { columnsFor, layoutRoadmap, type Edge } from "../layout";
+import { columnsFor, layoutRoadmap, PADDING, type Edge } from "../layout";
+import { roadmapTally, stageTally, type Milestone } from "../progress";
 import type { Roadmap, RoadmapService } from "../schema";
+import { useRoadmapProgress } from "../use-roadmap-progress";
 import { clampZoom, fitZoom, ZOOM_STEP } from "../zoom";
 
+import { BadgeNode, ServiceNode, StageNode } from "./canvas-nodes";
+import { CanvasToolbar } from "./canvas-toolbar";
+import { celebrationColors, CompletionCelebration } from "./completion-celebration";
+import { OverallProgress } from "./overall-progress";
+import { ProgressUnavailable } from "./progress-unavailable";
 import { ServiceDialog } from "./service-dialog";
-import { ServiceIcon } from "./service-icon";
 
 type RoadmapCanvasProps = {
   roadmap: Roadmap;
@@ -30,11 +26,16 @@ type RoadmapCanvasProps = {
 
 type View = { x: number; y: number; zoom: number };
 const TOP_MARGIN = 8;
+/** The badge starts below the progress bar (or notice) pinned over the top of the canvas. */
+const BAR_CLEARANCE = 92;
+/** A small burst for one service; stages and the roadmap get the full one. */
+const SERVICE_BURST = { pieces: 20, reach: 0.45 };
 
 /**
  * The roadmap as a vertical tree filling the canvas, hanging from the certification badge and
  * dressed in the badge's colors: scroll or drag to move, zoom with the buttons or Ctrl + scroll,
- * click a stage to open or close it, click a service for what to learn about it.
+ * click a stage to open or close it, click a service for what to learn about it and to mark it
+ * explored. Finishing a stage throws confetti; finishing the roadmap opens a celebration.
  */
 export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
@@ -56,12 +57,38 @@ export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
   const drag = useRef<{ pointerX: number; pointerY: number; x: number; y: number } | null>(null);
   const [view, setView] = useState<View>({ x: 0, y: TOP_MARGIN, zoom: 1 });
   const [selected, setSelected] = useState<RoadmapService | null>(null);
+  const [isCelebrating, setIsCelebrating] = useState(false);
+  const progress = useRoadmapProgress(roadmap, celebrate);
+  const overall = roadmapTally(roadmap, progress.explored);
+  const isProgressUnavailable = progress.error !== null && !progress.isLoaded;
+  /** Where the last "Mark as explored" click was, for the confetti to start from. */
+  const burstOrigin = useRef<{ x: number; y: number } | undefined>(undefined);
+
+  function celebrate(milestone: NonNullable<Milestone>) {
+    if (milestone.kind === "roadmap") {
+      setIsCelebrating(true);
+      return;
+    }
+    if (milestone.kind === "service") {
+      burstConfetti(celebrationColors(roadmap), { ...SERVICE_BURST, origin: burstOrigin.current });
+      const { overall: tally } = milestone;
+      toast.success(`${servicesById.get(milestone.serviceId)?.name ?? "Service"} explored`, {
+        description: `${tally.explored} of ${tally.total} services · ${tally.percent}% of ${roadmap.code}`,
+      });
+      return;
+    }
+    burstConfetti(celebrationColors(roadmap));
+    const stage = roadmap.stages[milestone.stageIndex];
+    toast.success(`Stage ${milestone.stageIndex + 1} complete`, { description: stage?.title });
+  }
 
   /** Show the whole width of the tree, centred, from the top. */
   function fit() {
     const width = viewport.current?.clientWidth ?? layout.width;
     const zoom = fitZoom(width, layout.width);
-    setView({ x: (width - layout.width * zoom) / 2, y: TOP_MARGIN, zoom });
+    // Below the bar pinned on top; the layout's own top padding counts towards the gap.
+    const y = Math.max(TOP_MARGIN, BAR_CLEARANCE - PADDING * zoom);
+    setView({ x: (width - layout.width * zoom) / 2, y, zoom });
   }
 
   // Follow the viewport's width, so a phone gets the narrow tree and turning it re-fits.
@@ -180,69 +207,28 @@ export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
               ))}
           </svg>
 
-          <div
-            className="absolute flex items-center justify-center"
-            style={{
-              left: layout.badge.x,
-              top: layout.badge.y,
-              width: layout.badge.width,
-              height: layout.badge.height,
-            }}
-          >
-            <span
-              aria-hidden
-              className="absolute inset-3 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--cert-accent)_45%,transparent),transparent)] blur-xl"
-            />
-            <Image
-              src={`/cert-badges/${roadmap.badge}`}
-              alt={`${roadmap.name} badge`}
-              width={layout.badge.width}
-              height={layout.badge.height}
-              priority
-              unoptimized
-              draggable={false}
-              className="relative drop-shadow-[0_12px_24px_color-mix(in_oklab,var(--cert)_45%,transparent)]"
-            />
-          </div>
+          <BadgeNode
+            roadmap={roadmap}
+            box={layout.badge}
+            isComplete={progress.isLoaded && overall.isComplete}
+          />
 
           <ol aria-label="Stages in learning order">
-            {layout.stages.map(({ stageId, index, box, isOpen, serviceCount }) => {
+            {layout.stages.map(({ stageId, index, box, isOpen }) => {
               const stage = roadmap.stages[index];
               if (!stage) return null;
               return (
-                <li
+                <StageNode
                   key={stageId}
-                  className="absolute"
-                  style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
-                >
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    onClick={() => toggleStage(stageId)}
-                    title={stage.summary}
-                    className="flex size-full items-center gap-4 rounded-3xl bg-[linear-gradient(135deg,var(--cert),color-mix(in_oklab,var(--cert)_65%,black))] px-5 text-left text-white shadow-[0_12px_32px_-12px_var(--cert)] ring-4 ring-[color-mix(in_oklab,var(--cert-accent)_35%,transparent)] transition outline-none hover:ring-[color-mix(in_oklab,var(--cert-accent)_60%,transparent)] focus-visible:ring-[var(--cert-accent)]"
-                  >
-                    <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-white/15 text-lg font-bold">
-                      {index + 1}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[0.7rem] font-semibold tracking-wider uppercase opacity-75">
-                        Stage {index + 1} · {serviceCount} services
-                      </span>
-                      <span className="line-clamp-2 leading-tight font-semibold">
-                        {stage.title}
-                      </span>
-                    </span>
-                    <ChevronDownIcon
-                      aria-hidden
-                      className={cn(
-                        "size-5 shrink-0 opacity-80 motion-safe:transition-transform",
-                        !isOpen && "-rotate-90",
-                      )}
-                    />
-                    <span className="sr-only">{isOpen ? "Close stage" : "Open stage"}</span>
-                  </button>
-                </li>
+                  stage={stage}
+                  index={index}
+                  box={box}
+                  isOpen={isOpen}
+                  tally={
+                    progress.isLoaded ? stageTally(roadmap, stageId, progress.explored) : undefined
+                  }
+                  onToggle={() => toggleStage(stageId)}
+                />
               );
             })}
           </ol>
@@ -252,83 +238,52 @@ export function RoadmapCanvas({ roadmap, availableIcons }: RoadmapCanvasProps) {
             const category = service && roadmap.categories[service.category];
             if (!service || !category) return null;
             return (
-              <button
+              <ServiceNode
                 key={serviceId}
-                type="button"
-                onClick={() => setSelected(service)}
-                className="group absolute flex items-center gap-3 rounded-2xl border bg-card/95 p-3 text-left shadow-sm backdrop-blur transition outline-none hover:-translate-y-0.5 hover:border-[var(--category)] hover:shadow-lg focus-visible:ring-3 focus-visible:ring-ring/50 motion-safe:animate-drop motion-reduce:transition-none motion-reduce:hover:translate-y-0"
-                style={{
-                  left: box.x,
-                  top: box.y,
-                  width: box.width,
-                  height: box.height,
-                  ["--category" as string]: category.color,
-                }}
-              >
-                <ServiceIcon
-                  icon={service.icon}
-                  hasIcon={icons.has(service.icon)}
-                  name={service.name}
-                  color={category.color}
-                  size={40}
-                />
-                <span className="min-w-0">
-                  <span className="line-clamp-2 text-sm leading-tight font-semibold">
-                    {service.name}
-                  </span>
-                  <span className="mt-1 line-clamp-2 text-[0.7rem] leading-tight text-muted-foreground">
-                    {category.label}
-                  </span>
-                </span>
-              </button>
+                service={service}
+                categoryLabel={category.label}
+                categoryColor={category.color}
+                box={box}
+                hasIcon={icons.has(service.icon)}
+                isExplored={progress.explored.has(serviceId)}
+                onOpen={() => setSelected(service)}
+              />
             );
           })}
         </div>
       </div>
 
-      <div className="absolute right-4 bottom-4 z-10 flex gap-1 rounded-2xl border bg-background/80 p-1 shadow-lg backdrop-blur">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Open all stages"
-          title="Open all stages"
-          disabled={closed.size === 0}
-          onClick={() => setAllClosed(false)}
-        >
-          <ChevronsUpDownIcon />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Close all stages"
-          title="Close all stages"
-          disabled={closed.size === allStageIds.length}
-          onClick={() => setAllClosed(true)}
-        >
-          <ChevronsDownUpIcon />
-        </Button>
-        <span aria-hidden className="mx-0.5 my-1.5 w-px bg-border" />
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Zoom out"
-          onClick={() => zoomBy(-ZOOM_STEP)}
-        >
-          <MinusIcon />
-        </Button>
-        <Button variant="ghost" size="icon" aria-label="Zoom in" onClick={() => zoomBy(ZOOM_STEP)}>
-          <PlusIcon />
-        </Button>
-        <Button variant="ghost" size="icon" aria-label="Fit to screen" onClick={fit}>
-          <MaximizeIcon />
-        </Button>
-      </div>
+      {progress.isLoaded && <OverallProgress code={roadmap.code} tally={overall} />}
+      {isProgressUnavailable && <ProgressUnavailable onRetry={progress.reload} />}
+
+      <CanvasToolbar
+        canOpenAll={closed.size > 0}
+        canCloseAll={closed.size < allStageIds.length}
+        onOpenAll={() => setAllClosed(false)}
+        onCloseAll={() => setAllClosed(true)}
+        onZoomOut={() => zoomBy(-ZOOM_STEP)}
+        onZoomIn={() => zoomBy(ZOOM_STEP)}
+        onFit={fit}
+      />
 
       <ServiceDialog
         roadmap={roadmap}
         service={selected}
         icons={icons}
+        exploredAt={selected ? progress.exploredAt.get(selected.id) : undefined}
+        canTrack={progress.isLoaded}
+        isSaving={selected !== null && progress.pending.has(selected.id)}
+        onToggleExplored={(origin) => {
+          if (!selected) return;
+          burstOrigin.current = origin;
+          void progress.toggle(selected.id);
+        }}
         onClose={() => setSelected(null)}
+      />
+      <CompletionCelebration
+        roadmap={roadmap}
+        open={isCelebrating}
+        onClose={() => setIsCelebrating(false)}
       />
     </div>
   );

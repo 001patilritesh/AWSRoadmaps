@@ -24,18 +24,17 @@ Companion documents:
               ┌───────────┴────────────┐
               ▼                        ▼
        ┌─────────────┐          ┌──────────────┐
-       │ auth        │          │ roadmaps*    │  certifications, paths, each user's progress
+       │ auth        │          │ roadmaps     │  each user's progress and activity
        │ service     │          │ service      │  (verifies JWTs locally from auth's JWKS)
        └──────┬──────┘          └──────┬───────┘
               ▼                        ▼
-       roadmaps_auth DB          roadmaps DB*
+       roadmaps_auth DB          roadmaps DB
               (PostgreSQL — one database + role per service)
 
   auth ── internal HTTP (X-Internal-Api-Key; never via the BFF) ──▶ ┌───────────────┐
                                                                     │ email service │ ──▶ SMTP
                                                                     └───────────────┘
                                                    stateless, no database (ADR 0005)
-   * planned (next phase).
 ```
 
 | Component | Port | Tech | Responsibility |
@@ -43,7 +42,7 @@ Companion documents:
 | `frontend/` | 3100 | Next.js (App Router), TypeScript, Tailwind, shadcn/ui | UI, and the only entry point for the browser (BFF) |
 | `services/auth/` | 8101 | FastAPI, SQLAlchemy 2, Alembic, Pydantic | Users, credentials, sessions; the only JWT issuer ([plan](plans/auth-service.md), [ADR 0004](adr/0004-jwt-auth-architecture.md)) |
 | `services/email/` | 8102 | FastAPI, Pydantic, tenacity | Renders and sends transactional email; internal only, stateless ([ADR 0005](adr/0005-email-service.md)) |
-| `services/roadmaps/` (planned) | 8103 | FastAPI, SQLAlchemy 2, Alembic, Pydantic | AWS certifications, their roadmaps, and each user's progress ([ADR 0007](adr/0007-adopt-autojobapplyer-template.md)) |
+| `services/roadmaps/` | 8103 | FastAPI, SQLAlchemy 2, Alembic, Pydantic | Each user's progress through the roadmaps and their daily activity; later the roadmap catalog too ([ADR 0011](adr/0011-progress-in-the-roadmaps-service.md)) |
 | PostgreSQL | 5432 | 17 | Persistence; each service owns its own database, and its role can connect to nothing else |
 
 ---
@@ -78,7 +77,7 @@ Companion documents:
 services/
   auth/            # one folder per service, each with its own .venv, .env, alembic/ and tests/
   email/           # stateless: no database or alembic/ (ADR 0005)
-  roadmaps/        # planned: certifications, roadmaps, progress
+  roadmaps/        # learning progress and activity (later: the roadmap catalog)
 frontend/
 db/                # local database provisioning (setup_db.ps1 covers every service)
 docs/
@@ -253,7 +252,7 @@ All non-2xx responses use one envelope:
 The auth service is the only token issuer ([ADR 0004](adr/0004-jwt-auth-architecture.md)).
 Every other service verifies access tokens **locally**; none calls the auth service per request.
 
-- **Verify** with `app/core/security/jwt_verifier.py` (the roadmaps service adds it; the reference is AutoJobApplyer's `services/jobs/`): EdDSA only,
+- **Verify** with `app/core/security/jwt_verifier.py` (reference: `services/roadmaps/`): EdDSA only,
   header `typ=at+jwt`, known `kid` from the cached JWKS (`AUTH_JWKS_URL`), and valid
   `iss` / `aud` / `exp` / `nbf` with a small leeway. Unknown `kid` refetches the JWKS (rotation).
 - **Protect** every route with the `CurrentPrincipal` dependency; health probes stay public.
