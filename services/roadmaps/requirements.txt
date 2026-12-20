@@ -4,6 +4,6 @@ alembic>=1.20
 psycopg[binary]>=3.3
 pydantic-settings>=2.16
 # verifies auth-service JWTs against its JWKS
-pyjwt[crypto]>=2.10
+pyjwt[crypto]>=2.15.1
 # IANA time zones for zoneinfo (Windows has no system tz database)
 tzdata>=2025.2
