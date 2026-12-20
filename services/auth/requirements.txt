@@ -7,4 +7,4 @@ pydantic-settings>=2.16
 pyjwt[crypto]>=2.10
 argon2-cffi>=25.1
 # UUIDv7 ids come from the standard library (uuid.uuid7, Python 3.14+)
-httpx>=0.28
+httpx>=0.29.0
