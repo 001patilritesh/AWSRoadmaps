@@ -1,0 +1,322 @@
+{
+  "service": "beanstalk",
+  "title": "AWS Elastic Beanstalk — A Python web app with .ebextensions and deployment policies",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.15 if you clean up the same day (2 small instances and a load balancer)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A family restaurant wants its order page online without learning EC2, load balancers and Auto Scaling. You'll give Elastic Beanstalk a zip of a small Python app and let it build a load-balanced environment, configure the app and the servers with `.ebextensions`, ship version 2 with a rolling deployment, and then deploy a broken version with the immutable policy to see it fail without touching the running site.",
+    "learn": [
+      "Create an application and a load-balanced environment on a managed platform",
+      "Package a source bundle and upload versions",
+      "Configure environment properties and server files with `.ebextensions`",
+      "Compare deployment policies: all at once, rolling, rolling with additional batch, immutable, traffic splitting",
+      "Read environment health and events",
+      "Know blue/green with URL swaps and saved configurations"
+    ],
+    "services": [
+      {
+        "name": "AWS Elastic Beanstalk",
+        "role": "The application, its versions and the environment"
+      },
+      { "name": "Amazon EC2 and Auto Scaling", "role": "The instances Beanstalk runs the app on" },
+      { "name": "Elastic Load Balancing (ALB)", "role": "Spreads traffic over the instances" },
+      { "name": "Amazon S3", "role": "Stores the uploaded source bundles" },
+      { "name": "AWS IAM", "role": "The service role and the EC2 instance profile" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/beanstalk/architecture.png",
+      "alt": "You upload source bundles to the lab-beanstalk-orders application; Beanstalk stores them in S3 and deploys them to the lab-beanstalk-prod environment, an ALB in front of an Auto Scaling group of two instances; a broken version deployed with the immutable policy fails on new instances and never reaches the running ones."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(upload .zip, browser)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "app",
+        "label": "lab-beanstalk-orders\n(application versions)",
+        "icon": "beanstalk",
+        "diagramIcon": "aws.compute.ElasticBeanstalkApplication",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "s3",
+        "label": "elasticbeanstalk-us-east-1-<account ID>",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "alb",
+        "label": "Environment ALB",
+        "icon": "elb",
+        "diagramIcon": "aws.network.ElbApplicationLoadBalancer",
+        "group": ["AWS Cloud — us-east-1", "lab-beanstalk-prod"]
+      },
+      {
+        "id": "instances",
+        "label": "2 × t3.micro\n(Python, Auto Scaling group)",
+        "icon": "ec2",
+        "diagramIcon": "aws.compute.EC2Instances",
+        "group": ["AWS Cloud — us-east-1", "lab-beanstalk-prod"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "app", "label": "Upload version" },
+      { "from": "app", "to": "s3", "label": "Source bundle" },
+      { "from": "app", "to": "instances", "label": "Deploy (policy)" },
+      { "from": "learner", "to": "alb", "label": "HTTP" },
+      { "from": "alb", "to": "instances", "label": "Healthy instances" },
+      {
+        "from": "instances",
+        "to": "app",
+        "label": "Bad version: immutable deploy fails",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Elastic Beanstalk, EC2, Auto Scaling, ELB, S3, CloudFormation and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "A way to make .zip files on your computer and a plain text editor.",
+    "Every resource in this lab is named `lab-beanstalk` or starts with `lab-beanstalk-`, so you can find and delete them all at the end.",
+    "The environment's instances and load balancer are billed by the hour. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "bundle",
+      "title": "Write the app and its .ebextensions",
+      "goal": "Create `lab-beanstalk-v1.zip` with `application.py` and `.ebextensions/01-orders.config`.",
+      "why": "A **source bundle** is a zip with your code at its root. The Python platform runs `application.py`'s `application` WSGI callable with Gunicorn behind nginx. Files in **`.ebextensions/*.config`** (YAML or JSON) customise the environment: `option_settings` set configuration (here an environment property), `files` writes files on each instance, and `container_commands` run during each deployment.",
+      "steps": [
+        {
+          "text": "On your computer, create a folder `lab-beanstalk` and in it `application.py` with this code.",
+          "code": {
+            "language": "python",
+            "title": "application.py",
+            "content": "import os\nimport socket\n\nVERSION = \"1\"\n\n\ndef application(environ, start_response):\n    try:\n        with open(\"/etc/lab-beanstalk/note.txt\") as note:\n            ebextensions = note.read().strip()\n    except OSError:\n        ebextensions = \"not applied\"\n    body = (\n        f\"<h1>{os.environ.get('RESTAURANT', 'Restaurant')}</h1>\"\n        f\"<p>Order page version {VERSION} on {socket.gethostname()}</p>\"\n        f\"<p>.ebextensions: {ebextensions}</p>\"\n    ).encode()\n    start_response(\"200 OK\", [(\"Content-Type\", \"text/html\"), (\"Content-Length\", str(len(body)))])\n    return [body]\n"
+          }
+        },
+        {
+          "text": "In the same folder, create a folder named `.ebextensions` (on Windows, type `.ebextensions.` with a trailing dot in Explorer and it keeps the name `.ebextensions`), and in it `01-orders.config` with this content.",
+          "code": {
+            "language": "yaml",
+            "title": ".ebextensions/01-orders.config",
+            "content": "option_settings:\n  aws:elasticbeanstalk:application:environment:\n    RESTAURANT: \"Lab Beanstalk Trattoria\"\n\nfiles:\n  \"/etc/lab-beanstalk/note.txt\":\n    mode: \"000644\"\n    owner: root\n    group: root\n    content: \"written by .ebextensions files\"\n\ncontainer_commands:\n  01_log_deploy:\n    command: \"echo deployed at $(date) >> /var/log/lab-beanstalk-deploys.log\""
+          }
+        },
+        {
+          "text": "Select `application.py` and the `.ebextensions` folder (not the parent folder) and zip them into `lab-beanstalk-v1.zip`.",
+          "callout": {
+            "kind": "warning",
+            "text": "The zip must have `application.py` at its root. Zipping the parent folder puts everything one level down and the deployment fails."
+          }
+        }
+      ],
+      "verify": "Opening `lab-beanstalk-v1.zip` shows `application.py` and `.ebextensions/01-orders.config` at the top level."
+    },
+    {
+      "id": "roles",
+      "title": "Create the instance profile",
+      "goal": "Create `lab-beanstalk-ec2-role`, the role the environment's instances use.",
+      "why": "Beanstalk uses two roles: a **service role** it assumes to manage resources (created by the console) and an **EC2 instance profile** the instances use to fetch the bundle, send logs and report health. `AWSElasticBeanstalkWebTier` covers what a web server environment needs.",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → **Create role** → **AWS service** → **EC2** → **Next**. Select `AWSElasticBeanstalkWebTier`, choose **Next**, name it `lab-beanstalk-ec2-role` and **Create role**."
+        }
+      ],
+      "verify": "`lab-beanstalk-ec2-role` exists with `AWSElasticBeanstalkWebTier` and an instance profile of the same name."
+    },
+    {
+      "id": "environment",
+      "title": "Create the application and a load-balanced environment",
+      "goal": "Create `lab-beanstalk-orders` with environment `lab-beanstalk-prod` (2 instances behind an ALB) running version 1.",
+      "why": "An **application** holds **versions** (uploaded bundles) and **environments** (running copies, such as prod and staging). A **load-balanced** environment gets an ALB and an Auto Scaling group; a **single-instance** one is cheaper but supports only the all-at-once and immutable policies. Beanstalk builds it all with CloudFormation and keeps managing it.",
+      "steps": [
+        {
+          "text": "Open **Elastic Beanstalk** → **Create application** (or **Create environment**)."
+        },
+        {
+          "text": "Enter these values and choose **Next**.",
+          "fields": [
+            { "field": "Environment tier", "value": "Web server environment" },
+            { "field": "Application name", "value": "lab-beanstalk-orders" },
+            { "field": "Environment name", "value": "lab-beanstalk-prod" },
+            {
+              "field": "Platform",
+              "value": "Managed platform → Python → the recommended Python 3 on Amazon Linux 2023"
+            },
+            {
+              "field": "Application code",
+              "value": "Upload your code → Version label v1 → Local file lab-beanstalk-v1.zip"
+            },
+            { "field": "Presets", "value": "Custom configuration" }
+          ]
+        },
+        {
+          "text": "**Service access**: **Create and use new service role** (`aws-elasticbeanstalk-service-role`), **EC2 instance profile** `lab-beanstalk-ec2-role`, no key pair. **Next**."
+        },
+        {
+          "text": "**Networking**: the default VPC, **Public IP address** activated, instance subnets in `us-east-1a` and `us-east-1b`. **Next**."
+        },
+        {
+          "text": "**Instance traffic and scaling**: set these values, leave the rest, **Next**.",
+          "fields": [
+            { "field": "Environment type", "value": "Load balanced" },
+            { "field": "Instances Min / Max", "value": "2 / 2" },
+            { "field": "Instance types", "value": "t3.micro only" },
+            { "field": "Load balancer type", "value": "Application load balancer, Dedicated" },
+            { "field": "Load balancer subnets", "value": "us-east-1a and us-east-1b" }
+          ]
+        },
+        {
+          "text": "**Updates, monitoring, and logging**: set **Deployment policy** `Rolling`, **Batch size type** `Fixed`, **Deployment batch size** `1`; turn off **Managed updates**. **Next**, then **Submit**.",
+          "callout": {
+            "kind": "tip",
+            "text": "Creation takes 5–10 minutes. Watch the **Events** tab: security groups, load balancer, Auto Scaling group and instances appear one by one."
+          }
+        }
+      ],
+      "verify": "`lab-beanstalk-prod` shows **Health** `Ok` and **Running version** `v1`. Its **Domain** (`lab-beanstalk-prod.….us-east-1.elasticbeanstalk.com`) shows `Lab Beanstalk Trattoria`, `Order page version 1 on ip-…` and `.ebextensions: written by .ebextensions files`; reloading shows two host names."
+    },
+    {
+      "id": "rolling",
+      "title": "Ship version 2 with a rolling deployment",
+      "goal": "Upload `lab-beanstalk-v2.zip` and deploy it one instance at a time.",
+      "why": "**All at once** updates every instance together: fastest, with downtime. **Rolling** updates one batch at a time, so capacity drops by a batch. **Rolling with additional batch** first adds a batch to keep full capacity. **Immutable** launches a new Auto Scaling group with fresh instances and swaps only if they're healthy. **Traffic splitting** sends a percentage of traffic to new instances (canary). **Blue/green** is two environments and a CNAME swap.",
+      "steps": [
+        {
+          "text": "In `application.py`, change `VERSION = \"1\"` to `VERSION = \"2\"` and zip the same two items as `lab-beanstalk-v2.zip`."
+        },
+        {
+          "text": "Open `lab-beanstalk-prod` → **Upload and deploy** → **Choose file** `lab-beanstalk-v2.zip`, **Version label** `v2`, keep **Deployment policy** `Rolling` with batch size 1, and **Deploy**."
+        },
+        {
+          "text": "Reload the domain every few seconds and watch **Events** and the **Health** tab."
+        }
+      ],
+      "verify": "During the deployment the page alternates between version 1 and version 2 and health may show `Info`/`Warning` briefly with one instance out of service. **Events** show `Deploying new version to instance(s)` for each batch and end with `Environment update completed successfully`; **Running version** is `v2`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: an immutable deploy of a broken version",
+      "goal": "Deploy a version that crashes on start with the immutable policy, and confirm the live site never changes.",
+      "why": "With **immutable**, the broken code only ever runs on a temporary Auto Scaling group; when its instances fail health checks Beanstalk terminates them and the original instances, which were never touched, keep serving. With rolling, the same bundle would have broken one batch of live instances before the deployment stopped.",
+      "steps": [
+        {
+          "text": "Add a line `import restaurant_secrets  # this module doesn't exist` at the top of `application.py`, set `VERSION = \"3\"`, and zip as `lab-beanstalk-v3-broken.zip`."
+        },
+        {
+          "text": "Choose **Upload and deploy**, upload it with **Version label** `v3-broken`, change **Deployment policy** to `Immutable`, and **Deploy**."
+        },
+        {
+          "text": "Keep reloading the domain while it runs (10–15 minutes), and read **Events**. Then open **Logs** → **Request logs** → **Last 100 lines** and look for the error."
+        }
+      ],
+      "verify": "The site shows version 2 the whole time. **Events** show a temporary Auto Scaling group being created, its instance failing (`ModuleNotFoundError: No module named 'restaurant_secrets'` appears in the web logs), `Failed to deploy application` and the temporary resources being removed. **Running version** stays `v2` and health returns to `Ok`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The environment isn't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Creation fails with `The instance profile … associated with the environment does not exist` or the instance profile list is empty.",
+      "cause": "The EC2 role wasn't created, or it was created for another service.",
+      "fix": "Create `lab-beanstalk-ec2-role` with trusted entity **EC2** and `AWSElasticBeanstalkWebTier`, then select it."
+    },
+    {
+      "symptom": "Health is `Severe` with `502 Bad Gateway` right after version 1.",
+      "cause": "`application.py` isn't at the zip's root, or it has no `application` function.",
+      "fix": "Zip the two items themselves, not the folder, and keep the function name `application`."
+    },
+    {
+      "symptom": "The page shows `.ebextensions: not applied` and `Restaurant`.",
+      "cause": "The `.ebextensions` folder wasn't in the zip (hidden folders are sometimes skipped) or the YAML is invalid.",
+      "fix": "Check the zip contains `.ebextensions/01-orders.config`; check **Events** for configuration file errors and the YAML indentation (spaces, not tabs)."
+    },
+    {
+      "symptom": "`Rolling` isn't offered as a deployment policy.",
+      "cause": "The environment is single-instance.",
+      "fix": "Change the environment type to **Load balanced** in **Configuration** → **Instance traffic and scaling**."
+    },
+    {
+      "symptom": "Creation fails on the load balancer or subnets.",
+      "cause": "Fewer than two subnets in different AZs were chosen for the load balancer.",
+      "fix": "Choose subnets in `us-east-1a` and `us-east-1b` for both instances and the load balancer."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Elastic Beanstalk** → **Applications**: select `lab-beanstalk-orders` → **Actions** → **Delete application**, type the name and confirm. This terminates the environment (instances, ALB, Auto Scaling group, security groups) and deletes the versions. Wait until the environment shows **Terminated**."
+    },
+    {
+      "text": "**S3**: open the bucket `elasticbeanstalk-us-east-1-<account ID>` and delete the `lab-beanstalk` source bundles. Delete the bucket only if nothing else uses Beanstalk in this region (it has a bucket policy you must delete first)."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete `lab-beanstalk-ec2-role`, and `aws-elasticbeanstalk-service-role` if no other Beanstalk environment uses it."
+    },
+    {
+      "text": "Search for `lab-beanstalk` in Elastic Beanstalk, EC2 (instances, load balancers, security groups), CloudFormation and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon EC2",
+      "usage": "2–3 × t3.micro for about 1.5 hours",
+      "freeTier": true,
+      "cost": "About $0.04 outside the free tier"
+    },
+    {
+      "service": "Application Load Balancer",
+      "usage": "1 ALB for about 1.5 hours",
+      "freeTier": true,
+      "cost": "About $0.04 outside the free tier"
+    },
+    {
+      "service": "Public IPv4 addresses",
+      "usage": "Instance and ALB addresses",
+      "freeTier": true,
+      "cost": "$0.005 per address-hour outside the free tier"
+    },
+    {
+      "service": "AWS Elastic Beanstalk",
+      "usage": "1 environment",
+      "freeTier": true,
+      "cost": "$0.00 — you pay only for the resources it creates"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Which deployment policy keeps full capacity and never runs the new version on existing instances?",
+      "answer": "Immutable (a temporary Auto Scaling group with new instances); traffic splitting also deploys to new instances and shifts a percentage of traffic."
+    },
+    {
+      "question": "Deployments must be the fastest possible and short downtime is acceptable (a dev environment). Which policy?",
+      "answer": "All at once."
+    },
+    {
+      "question": "Where do you put a setting that installs a package or writes a file on every instance during deployment?",
+      "answer": "In an `.ebextensions/*.config` file at the root of the bundle (`packages`, `files`, `commands`, `container_commands`), or in platform hooks on Amazon Linux 2023."
+    },
+    {
+      "question": "How do you do a blue/green deployment with Elastic Beanstalk?",
+      "answer": "Deploy the new version to a second (cloned) environment, test it, then use **Swap environment URLs** to switch the CNAMEs."
+    },
+    {
+      "question": "Your app needs a database that must survive environment deletion. Where should it live?",
+      "answer": "Outside the environment: create RDS separately and pass its endpoint as an environment property (a database created inside the environment is deleted with it)."
+    }
+  ],
+  "extensions": [
+    "Clone `lab-beanstalk-prod` as `lab-beanstalk-green`, deploy v2 there and **Swap environment URLs**.",
+    "Deploy with **Traffic splitting** at 20% for 5 minutes and watch the new instances get part of the traffic.",
+    "Save the environment's configuration as a **saved configuration** and create a staging environment from it."
+  ]
+}

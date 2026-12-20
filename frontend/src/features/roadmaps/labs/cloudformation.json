@@ -1,0 +1,266 @@
+{
+  "service": "cloudformation",
+  "title": "AWS CloudFormation — Two stacks with parameters, exports, change sets and a rollback",
+  "level": "intermediate",
+  "durationMinutes": 70,
+  "estimatedCost": "$0.00 (CloudFormation is free; the queue, bucket and function stay in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "An order system is split into a storage layer (a queue and an archive bucket) and a consumer layer (a Lambda function that reads the queue), each owned by a different team. You'll describe both as CloudFormation templates, connect them with an exported output, review updates as change sets before running them, and watch CloudFormation roll back an update that would have broken the other team's stack.",
+    "learn": [
+      "Write a template: parameters, conditions, resources, outputs",
+      "Use intrinsic functions: `!Ref`, `!GetAtt`, `!Sub`, `!If`, `Fn::ImportValue`",
+      "Share values between stacks with exports",
+      "Preview updates with change sets and spot replacements",
+      "See an update fail and roll back automatically",
+      "Know deletion policies, drift detection and nested stacks"
+    ],
+    "services": [
+      { "name": "AWS CloudFormation", "role": "Two stacks, their change sets and events" },
+      { "name": "Amazon SQS", "role": "The orders queue, exported by the storage stack" },
+      { "name": "Amazon S3", "role": "The archive bucket" },
+      {
+        "name": "AWS Lambda and IAM",
+        "role": "The consumer function and its role, created by the second stack"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/cloudformation/architecture.png",
+      "alt": "You create the storage stack, which builds the queue and bucket and exports the queue ARN; the consumer stack imports it and creates a function and role reading the queue; a change set that replaces the exported queue fails and rolls back."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(templates, change sets)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "storage",
+        "label": "lab-cfn-storage stack\n(export lab-cfn-dev-queue-arn)",
+        "icon": "cloudformation",
+        "diagramIcon": "aws.management.CloudformationStack",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "queue",
+        "label": "lab-cfn-orders-dev",
+        "icon": "sqs",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "bucket",
+        "label": "Archive bucket",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "consumer",
+        "label": "lab-cfn-consumer stack",
+        "icon": "cloudformation",
+        "diagramIcon": "aws.management.CloudformationStack",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "fn",
+        "label": "Consumer function",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "storage", "label": "Create / change set" },
+      { "from": "storage", "to": "queue", "label": "Creates" },
+      { "from": "storage", "to": "bucket", "label": "Creates" },
+      { "from": "consumer", "to": "fn", "label": "Creates (imports queue ARN)" },
+      { "from": "queue", "to": "fn", "label": "Event source mapping" },
+      {
+        "from": "storage",
+        "to": "learner",
+        "label": "Replace exported queue: rollback",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to CloudFormation, SQS, S3, Lambda and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Stacks and exports are regional.",
+    "A plain text editor on your computer to save the templates as `.yaml` files (indentation matters: use spaces).",
+    "Every resource in this lab is named `lab-cfn` or starts with `lab-cfn-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "storage-stack",
+      "title": "Create the storage stack",
+      "goal": "Deploy `lab-cfn-storage` with a parameter, a condition and an exported output.",
+      "why": "A **template** declares resources; CloudFormation works out the order from references and creates, updates or deletes them as one **stack**. **Parameters** make one template serve several environments, **conditions** switch values or resources, and **outputs** with an **Export** name let other stacks in the same account and region read a value with `Fn::ImportValue`.",
+      "steps": [
+        {
+          "text": "On your computer, save this as `lab-cfn-storage.yaml`.",
+          "code": {
+            "language": "yaml",
+            "title": "lab-cfn-storage.yaml",
+            "content": "AWSTemplateFormatVersion: \"2010-09-09\"\nDescription: lab-cfn storage layer - orders queue and archive bucket\n\nParameters:\n  EnvName:\n    Type: String\n    AllowedValues: [dev, prod]\n    Default: dev\n\nConditions:\n  IsProd: !Equals [!Ref EnvName, prod]\n\nResources:\n  OrdersQueue:\n    Type: AWS::SQS::Queue\n    Properties:\n      QueueName: !Sub lab-cfn-orders-${EnvName}\n      VisibilityTimeout: 30\n      MessageRetentionPeriod: !If [IsProd, 1209600, 345600]\n\n  ArchiveBucket:\n    Type: AWS::S3::Bucket\n    DeletionPolicy: Delete\n    Properties:\n      Tags:\n        - Key: app\n          Value: lab-cfn\n\nOutputs:\n  QueueUrl:\n    Value: !Ref OrdersQueue\n  QueueArn:\n    Value: !GetAtt OrdersQueue.Arn\n    Export:\n      Name: !Sub lab-cfn-${EnvName}-queue-arn\n  BucketName:\n    Value: !Ref ArchiveBucket\n"
+          }
+        },
+        {
+          "text": "Open **CloudFormation** → **Stacks** → **Create stack** → **With new resources (standard)**. Choose **Choose an existing template** → **Upload a template file**, pick `lab-cfn-storage.yaml` and choose **Next**."
+        },
+        {
+          "text": "Enter **Stack name** `lab-cfn-storage`, keep **EnvName** `dev`, choose **Next**, keep the defaults (including **Stack failure options**: roll back all resources), **Next**, and **Submit**."
+        }
+      ],
+      "verify": "The stack reaches `CREATE_COMPLETE`. **Events** show each resource going `CREATE_IN_PROGRESS` → `CREATE_COMPLETE`. **Outputs** list `QueueUrl`, `QueueArn` (with export name `lab-cfn-dev-queue-arn`) and `BucketName`; **Resources** show physical IDs such as `lab-cfn-orders-dev`."
+    },
+    {
+      "id": "consumer-stack",
+      "title": "Create the consumer stack that imports the queue",
+      "goal": "Deploy `lab-cfn-consumer`: a role, an inline Lambda function and an event source mapping on the imported queue ARN.",
+      "why": "`Fn::ImportValue` creates a hard link: while any stack imports an export, the exporting stack can't delete it or change its value. Creating IAM resources requires acknowledging **capabilities** (`CAPABILITY_IAM`, or `CAPABILITY_NAMED_IAM` for named ones), a safety check against templates that grant permissions silently.",
+      "steps": [
+        {
+          "text": "Save this as `lab-cfn-consumer.yaml`.",
+          "code": {
+            "language": "yaml",
+            "title": "lab-cfn-consumer.yaml",
+            "content": "AWSTemplateFormatVersion: \"2010-09-09\"\nDescription: lab-cfn consumer layer - reads the orders queue\n\nParameters:\n  EnvName:\n    Type: String\n    Default: dev\n\nResources:\n  ConsumerRole:\n    Type: AWS::IAM::Role\n    Properties:\n      AssumeRolePolicyDocument:\n        Version: \"2012-10-17\"\n        Statement:\n          - Effect: Allow\n            Principal: { Service: lambda.amazonaws.com }\n            Action: sts:AssumeRole\n      ManagedPolicyArns:\n        - arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole\n\n  ConsumerFunction:\n    Type: AWS::Lambda::Function\n    Properties:\n      Runtime: python3.13\n      Handler: index.handler\n      Role: !GetAtt ConsumerRole.Arn\n      Timeout: 10\n      Code:\n        ZipFile: |\n          def handler(event, context):\n              for record in event[\"Records\"]:\n                  print(\"Order received:\", record[\"body\"])\n\n  QueueMapping:\n    Type: AWS::Lambda::EventSourceMapping\n    Properties:\n      FunctionName: !Ref ConsumerFunction\n      EventSourceArn:\n        Fn::ImportValue: !Sub lab-cfn-${EnvName}-queue-arn\n      BatchSize: 5\n\nOutputs:\n  FunctionName:\n    Value: !Ref ConsumerFunction\n"
+          }
+        },
+        {
+          "text": "Create a stack named `lab-cfn-consumer` from this file the same way. On the last page, select **I acknowledge that AWS CloudFormation might create IAM resources** and **Submit**."
+        },
+        {
+          "text": "When it's `CREATE_COMPLETE`, open **SQS** → `lab-cfn-orders-dev` → **Send and receive messages** and send `{\"orderId\": \"o-1\"}`. Then open the function from the consumer stack's **Resources** → **Monitor** → **View CloudWatch logs**."
+        },
+        {
+          "text": "Back in **CloudFormation**, open **Exports** (left menu) and select `lab-cfn-dev-queue-arn`."
+        }
+      ],
+      "verify": "The function's log shows `Order received: {\"orderId\": \"o-1\"}`. **Exports** lists `lab-cfn-dev-queue-arn` exported by `lab-cfn-storage` and, under **Imports**, the `lab-cfn-consumer` stack."
+    },
+    {
+      "id": "change-set",
+      "title": "Review an update with a change set",
+      "goal": "Change the queue's visibility timeout and add a tag through a change set, then execute it.",
+      "why": "A **change set** shows what an update would do before it happens: each resource's **Action** (Add, Modify, Remove), and for Modify whether it needs **Replacement** (a new physical resource, so new name/ARN and lost data for stateful resources). Many properties update in place; some, like a queue's name, force replacement.",
+      "steps": [
+        {
+          "text": "In `lab-cfn-storage.yaml`, change `VisibilityTimeout: 30` to `VisibilityTimeout: 60` and add these lines under the queue's `Properties` (same indentation as `VisibilityTimeout`). Save the file.",
+          "code": {
+            "language": "yaml",
+            "title": "Queue tags",
+            "content": "      Tags:\n        - Key: app\n          Value: lab-cfn"
+          }
+        },
+        {
+          "text": "Open the `lab-cfn-storage` stack → **Change sets** tab → **Create change set** → **Replace current template** → **Upload a template file**, pick the file, **Next**, keep parameters, **Next**, **Next**, enter **Change set name** `lab-cfn-timeout` and **Submit**."
+        },
+        {
+          "text": "Open the change set and read the **Changes** table and the **JSON changes** tab. Then choose **Execute change set** → **Execute change set**."
+        }
+      ],
+      "verify": "The change set lists `OrdersQueue` with **Action** `Modify` and **Replacement** `False`. After executing, the stack is `UPDATE_COMPLETE` and the queue's **Visibility timeout** is `1 minute`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: replace an exported queue",
+      "goal": "Rename the queue, see the change set mark it as a replacement, execute it and watch the update roll back.",
+      "why": "Renaming the queue means CloudFormation must create a new queue and point the export at a new ARN, but the export is in use by `lab-cfn-consumer`. The update fails, and CloudFormation **rolls back** every change in that update to the last working state, which is why change sets plus automatic rollback make updates safe.",
+      "steps": [
+        {
+          "text": "Change `QueueName: !Sub lab-cfn-orders-${EnvName}` to `QueueName: !Sub lab-cfn-orders-${EnvName}-v2` and save. Create a change set `lab-cfn-rename` with this template as before and open it."
+        },
+        {
+          "text": "Choose **Execute change set** and watch the stack's **Events** tab, refreshing until it settles."
+        },
+        {
+          "text": "Finally try deleting the storage stack: select `lab-cfn-storage` → **Delete** → **Delete**."
+        }
+      ],
+      "verify": "The change set shows `OrdersQueue` **Modify** with **Replacement** `True`. During execution an event fails with a message like `Cannot update export lab-cfn-dev-queue-arn as it is in use by lab-cfn-consumer`, followed by `UPDATE_ROLLBACK_IN_PROGRESS` and `UPDATE_ROLLBACK_COMPLETE`; the queue keeps its old name. Deleting the stack fails with `Export lab-cfn-dev-queue-arn cannot be deleted as it is in use by lab-cfn-consumer`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Stacks or exports aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "`Template format error` or `YAML not well-formed`.",
+      "cause": "Tabs instead of spaces, or broken indentation when copying.",
+      "fix": "Copy the template again and make sure your editor saves spaces; nested keys are indented by 2 spaces."
+    },
+    {
+      "symptom": "Creating the consumer stack fails with `Requires capabilities : [CAPABILITY_IAM]`.",
+      "cause": "The IAM acknowledgement wasn't selected.",
+      "fix": "Create it again and select the acknowledgement checkbox on the last page."
+    },
+    {
+      "symptom": "The consumer stack fails with `No export named lab-cfn-dev-queue-arn found`.",
+      "cause": "The storage stack isn't complete, or was created in another region or with another `EnvName`.",
+      "fix": "Wait for `lab-cfn-storage` to be `CREATE_COMPLETE` in us-east-1 with `EnvName` `dev`."
+    },
+    {
+      "symptom": "A stack ends in `ROLLBACK_COMPLETE` after creation.",
+      "cause": "A resource failed to create (see the first `CREATE_FAILED` event); such a stack can't be updated.",
+      "fix": "Read the first failed event, delete the stack, fix the template and create it again."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**CloudFormation** → **Stacks**: delete `lab-cfn-consumer` first and wait for it to disappear (this removes the import)."
+    },
+    {
+      "text": "Delete `lab-cfn-storage`. If the bucket isn't empty, empty it in S3 first; the queue and bucket are deleted with the stack (`DeletionPolicy: Delete`)."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete the consumer function's `/aws/lambda/lab-cfn-consumer-ConsumerFunction-…` log group."
+    },
+    {
+      "text": "Search for `lab-cfn` in CloudFormation, SQS, S3, Lambda and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS CloudFormation",
+      "usage": "2 stacks, a few updates",
+      "freeTier": true,
+      "cost": "$0.00 for AWS resource types"
+    },
+    {
+      "service": "Amazon SQS, S3, Lambda",
+      "usage": "1 queue, 1 empty bucket, a few invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "How do you see whether an update will replace a database before running it?",
+      "answer": "Create a change set and check the resource's Replacement column (True / Conditional)."
+    },
+    {
+      "question": "Stack B needs the VPC ID created by stack A. How do you pass it?",
+      "answer": "Export it from stack A's Outputs and read it in stack B with `Fn::ImportValue` (or pass it as a parameter, or use nested stacks / SSM parameters for looser coupling)."
+    },
+    {
+      "question": "A stack update fails halfway. What does CloudFormation do by default?",
+      "answer": "Rolls back all changes of that update to the previous working state (`UPDATE_ROLLBACK_COMPLETE`)."
+    },
+    {
+      "question": "How do you keep an S3 bucket or database when its stack is deleted?",
+      "answer": "Set `DeletionPolicy: Retain` (or `Snapshot` for databases and volumes) on the resource."
+    },
+    {
+      "question": "Someone changed a stack's resources in the console. How do you find out?",
+      "answer": "Run drift detection on the stack; it compares actual resource configuration with the template."
+    }
+  ],
+  "extensions": [
+    "Run **Detect drift** after changing the queue's visibility timeout in the SQS console.",
+    "Add `UpdateReplacePolicy: Retain` and `DeletionPolicy: Retain` to the bucket and see what happens on delete.",
+    "Create a second storage stack with `EnvName` `prod` from the same template and compare the retention period."
+  ]
+}

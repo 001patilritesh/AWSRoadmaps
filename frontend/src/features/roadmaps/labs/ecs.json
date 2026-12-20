@@ -1,0 +1,340 @@
+{
+  "service": "ecs",
+  "title": "Amazon ECS — A Fargate service behind a load balancer with rolling updates and a circuit breaker",
+  "level": "intermediate",
+  "durationMinutes": 75,
+  "estimatedCost": "Under $0.10 if you clean up the same day (Fargate tasks and a load balancer, billed per hour)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A bistro's website runs as containers with no servers to manage. You'll describe the container in a task definition, run two copies as an ECS service on Fargate behind an Application Load Balancer, ship a new menu with a rolling update while the site stays up, and then deploy a broken revision to watch the deployment circuit breaker roll it back by itself.",
+    "learn": [
+      "Write a task definition: image, CPU and memory, port, environment, logs",
+      "Know the task execution role vs the task role",
+      "Run a service on Fargate across two Availability Zones behind an ALB",
+      "Roll out a new revision with minimum and maximum healthy percent",
+      "Let the deployment circuit breaker roll back a failing deployment",
+      "Compare Fargate and the EC2 launch type"
+    ],
+    "services": [
+      { "name": "Amazon ECS", "role": "The cluster, task definition revisions and service" },
+      { "name": "AWS Fargate", "role": "Runs the tasks without servers" },
+      {
+        "name": "Elastic Load Balancing (ALB)",
+        "role": "Spreads traffic over the tasks and checks their health"
+      },
+      { "name": "Amazon CloudWatch Logs", "role": "Container logs through the awslogs driver" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/ecs/architecture.png",
+      "alt": "Your browser calls the load balancer, which forwards to two Fargate tasks of the lab-ecs-bistro service in two Availability Zones; the tasks pull the httpd image from ECR Public and write logs to CloudWatch; a broken revision fails to start and the circuit breaker rolls back."
+    },
+    "nodes": [
+      { "id": "learner", "label": "Your browser", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "alb",
+        "label": "lab-ecs-alb",
+        "icon": "elb",
+        "diagramIcon": "aws.network.ElbApplicationLoadBalancer",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "service",
+        "label": "lab-ecs-bistro service\n(desired 2, rolling)",
+        "icon": "ecs",
+        "diagramIcon": "aws.compute.ElasticContainerServiceService",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "lab-ecs-cluster (Fargate)"]
+      },
+      {
+        "id": "tasks",
+        "label": "2 tasks\n(lab-ecs-bistro:N)",
+        "icon": "ecs",
+        "diagramIcon": "aws.compute.Fargate",
+        "group": ["AWS Cloud — us-east-1", "Default VPC", "lab-ecs-cluster (Fargate)"]
+      },
+      {
+        "id": "image",
+        "label": "ECR Public\nhttpd:2.4",
+        "icon": "ecr",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "/ecs/lab-ecs-bistro",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "alb", "label": "HTTP" },
+      { "from": "alb", "to": "tasks", "label": "Healthy targets" },
+      { "from": "service", "to": "tasks", "label": "Keeps 2 running, rolls revisions" },
+      { "from": "image", "to": "tasks", "label": "Pull image" },
+      { "from": "tasks", "to": "logs", "label": "awslogs", "kind": "logs" },
+      {
+        "from": "tasks",
+        "to": "service",
+        "label": "Bad revision: circuit breaker rollback",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to ECS, EC2/ELB, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "The account's **default VPC** in us-east-1 with its default (public) subnets.",
+    "Every resource in this lab is named `lab-ecs` or starts with `lab-ecs-`, so you can find and delete them all at the end.",
+    "Fargate tasks and the load balancer are billed while they run. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "cluster",
+      "title": "Create a Fargate cluster",
+      "goal": "Create `lab-ecs-cluster` with Fargate capacity only.",
+      "why": "A **cluster** groups tasks and services and their capacity. With **Fargate**, AWS runs each task on its own isolated compute and you pay per vCPU and GB per second; with the **EC2 launch type** you run and patch the container instances yourself (cheaper at steady high use, with GPU and more control). **ECS Managed Instances** sits in between.",
+      "steps": [
+        { "text": "Open **Elastic Container Service** → **Clusters** → **Create cluster**." },
+        {
+          "text": "Enter **Cluster name** `lab-ecs-cluster`, under **Infrastructure** keep only **AWS Fargate (serverless)**, leave the rest as default and choose **Create**."
+        }
+      ],
+      "verify": "`lab-ecs-cluster` is listed as `Active` with **Capacity providers** `FARGATE` and `FARGATE_SPOT`, and 0 services and tasks."
+    },
+    {
+      "id": "task-definition",
+      "title": "Write the task definition",
+      "goal": "Create the task definition `lab-ecs-bistro` (revision 1) for an `httpd` container that prints a message from an environment variable.",
+      "why": "A **task definition** is the versioned recipe for a task: one or more containers with image, CPU and memory, ports, environment, secrets and log configuration. Each change creates a new **revision**. The **task execution role** lets ECS pull images and write logs; the **task role** gives the application's own code AWS permissions.",
+      "steps": [
+        {
+          "text": "Open **Task definitions** → **Create new task definition** (not the JSON option)."
+        },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            { "field": "Task definition family", "value": "lab-ecs-bistro" },
+            { "field": "Launch type", "value": "AWS Fargate" },
+            { "field": "Operating system/Architecture", "value": "Linux/X86_64" },
+            { "field": "CPU / Memory", "value": ".25 vCPU / .5 GB" },
+            { "field": "Task role", "value": "None" },
+            {
+              "field": "Task execution role",
+              "value": "Create new role (ecsTaskExecutionRole), or the existing ecsTaskExecutionRole"
+            }
+          ]
+        },
+        {
+          "text": "Under **Container - 1** enter these values.",
+          "fields": [
+            { "field": "Name", "value": "web" },
+            { "field": "Image URI", "value": "public.ecr.aws/docker/library/httpd:2.4" },
+            { "field": "Essential container", "value": "Yes" },
+            { "field": "Port mappings", "value": "Container port 80, TCP, HTTP" },
+            { "field": "Environment variable", "value": "Key MENU, Value Today: tomato soup (v1)" },
+            {
+              "field": "Log collection",
+              "value": "Use log collection → Amazon CloudWatch (defaults)"
+            }
+          ]
+        },
+        {
+          "text": "Expand **Docker configuration** and set **Entry point** `sh,-c` and **Command** to this single line (it writes the page, then starts Apache). Choose **Create**.",
+          "code": {
+            "language": "text",
+            "title": "Command",
+            "content": "echo \"<h1>Bistro lab-ecs</h1><p>$MENU</p><p>Task: $HOSTNAME</p>\" > /usr/local/apache2/htdocs/index.html && httpd-foreground"
+          }
+        }
+      ],
+      "verify": "`lab-ecs-bistro:1` is `ACTIVE`; its **JSON** tab shows `\"cpu\": \"256\"`, `\"memory\": \"512\"`, `\"networkMode\": \"awsvpc\"`, `\"requiresCompatibilities\": [\"FARGATE\"]`, your environment variable and an `awslogs` log configuration."
+    },
+    {
+      "id": "service",
+      "title": "Run it as a service behind a load balancer",
+      "goal": "Create the service `lab-ecs-bistro` with 2 tasks, a new ALB and the circuit breaker on.",
+      "why": "A **service** keeps the desired number of tasks running, replaces failed ones, registers them in a target group, and manages deployments. Fargate tasks use **awsvpc** networking: each task gets its own network interface and security group. The **deployment circuit breaker** stops a deployment whose tasks keep failing and, with rollback, returns to the last working revision.",
+      "steps": [
+        { "text": "Open `lab-ecs-cluster` → **Services** → **Create**." },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            {
+              "field": "Compute options",
+              "value": "Capacity provider strategy → FARGATE (default)"
+            },
+            { "field": "Task definition family / revision", "value": "lab-ecs-bistro / 1" },
+            { "field": "Service name", "value": "lab-ecs-bistro" },
+            { "field": "Desired tasks", "value": "2" },
+            { "field": "Deployment type", "value": "Rolling update" },
+            { "field": "Min running tasks % / Max running tasks %", "value": "100 / 200" },
+            {
+              "field": "Deployment failure detection",
+              "value": "Use the Amazon ECS deployment circuit breaker + Rollback on failures"
+            }
+          ]
+        },
+        {
+          "text": "Under **Networking**: the default VPC, subnets in `us-east-1a` and `us-east-1b`, **Security group** → **Create a new security group** `lab-ecs-tasks-sg` with **HTTP** from `Anywhere`, **Public IP** on (tasks pull the public image over the internet)."
+        },
+        {
+          "text": "Under **Load balancing**: **Application Load Balancer**, **Create a new load balancer** `lab-ecs-alb`, listener **HTTP : 80**, **Create new target group** `lab-ecs-tg`, health check path `/`. Choose **Create**.",
+          "callout": {
+            "kind": "tip",
+            "text": "The console builds the service, load balancer and target group with CloudFormation; creation takes 3–5 minutes."
+          }
+        },
+        {
+          "text": "When the service shows 2 running tasks, open **EC2** → **Load Balancers** → `lab-ecs-alb` and open its **DNS name** with `http://` in the browser. Reload a few times.",
+          "callout": {
+            "kind": "note",
+            "text": "**ALB DNS name** — e.g. `lab-ecs-alb-123456.us-east-1.elb.amazonaws.com`."
+          }
+        }
+      ],
+      "verify": "The service shows **Running tasks** `2/2`; the page shows `Today: tomato soup (v1)` and, as you reload, two different **Task** host names. **Logs** in the service show Apache start lines."
+    },
+    {
+      "id": "rolling-update",
+      "title": "Roll out a new menu",
+      "goal": "Create revision 2 with a new message and update the service to it.",
+      "why": "With **minimum healthy 100%** and **maximum 200%**, ECS starts the new tasks first, waits for them to pass the target group health check, then drains and stops the old ones: no downtime, briefly double capacity. Lower minimum percent (e.g. 50%) deploys without extra capacity but with fewer tasks during the rollout. Blue/green deployments with CodeDeploy or ECS native blue/green shift traffic all at once with a test listener.",
+      "steps": [
+        {
+          "text": "Open **Task definitions** → `lab-ecs-bistro` → select revision 1 → **Create new revision**. Change the environment variable **MENU** to `Today: mushroom risotto (v2)` and **Create**."
+        },
+        {
+          "text": "Open the service → **Update service**, choose **Revision** `2 (LATEST)`, keep the rest and choose **Update**."
+        },
+        {
+          "text": "Reload the site every few seconds and watch the service's **Deployments** and **Events** tabs."
+        }
+      ],
+      "verify": "For a minute or two both menus appear, then only `Today: mushroom risotto (v2)`. **Events** show new tasks started and registered, old tasks deregistered and stopped, and `service lab-ecs-bistro has reached a steady state`. **Deployments** shows revision 2 `PRIMARY` and `Completed`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a revision that can't start",
+      "goal": "Deploy revision 3 whose container exits immediately and watch the circuit breaker roll back to revision 2.",
+      "why": "Without a circuit breaker, a broken revision would be retried forever while the old tasks keep serving. With it, ECS counts failed task launches (the threshold is at least 3), marks the deployment `FAILED`, and with rollback starts a new deployment of the last completed revision.",
+      "steps": [
+        {
+          "text": "Create a new revision from revision 2 and change only **Command** to this line, then **Create** (revision 3).",
+          "code": {
+            "language": "text",
+            "title": "Broken command",
+            "content": "echo \"Missing menu file\" && exit 1"
+          }
+        },
+        {
+          "text": "Update the service to revision 3. Keep reloading the site and watch **Deployments**, **Events** and the **Tasks** tab (filter **Stopped**)."
+        }
+      ],
+      "verify": "The site keeps showing the v2 menu the whole time. Stopped tasks of revision 3 show **Stopped reason** `Essential container in task exited` with exit code 1. After a few minutes the revision 3 deployment is `FAILED` with a circuit-breaker message, and a rollback deployment to revision 2 completes."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The cluster, service or task definitions aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "Tasks stop with `CannotPullContainerError`.",
+      "cause": "The task has no public IP in a public subnet, so it can't reach ECR Public.",
+      "fix": "Update the service networking with **Public IP** on, or use private subnets with a NAT gateway or VPC endpoints."
+    },
+    {
+      "symptom": "Tasks keep being replaced; events say they failed ELB health checks.",
+      "cause": "The tasks' security group doesn't allow HTTP from the load balancer, or the container doesn't listen on port 80.",
+      "fix": "Allow HTTP in `lab-ecs-tasks-sg` (from anywhere or from the ALB's security group) and keep port mapping 80."
+    },
+    {
+      "symptom": "The page shows `It works!` instead of the menu.",
+      "cause": "The entry point or command wasn't set, so the default Apache page is served.",
+      "fix": "Create a revision with **Entry point** `sh,-c` and the full command on one line."
+    },
+    {
+      "symptom": "Creating the task definition fails on the execution role.",
+      "cause": "`ecsTaskExecutionRole` couldn't be created or doesn't exist.",
+      "fix": "Create it in IAM: trusted entity **Elastic Container Service Task**, policy `AmazonECSTaskExecutionRolePolicy`."
+    },
+    {
+      "symptom": "Service creation fails in CloudFormation.",
+      "cause": "A load balancer or target group with the same name exists, or a subnet's AZ doesn't support the selection.",
+      "fix": "Delete leftovers named `lab-ecs-…` and create the service again."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "Open `lab-ecs-cluster` → **Services** → `lab-ecs-bistro` → **Delete service** (force delete), confirm. This stops the tasks."
+    },
+    {
+      "text": "**EC2** → **Load Balancers**: delete `lab-ecs-alb`; **Target Groups**: delete `lab-ecs-tg` (if not removed with the service)."
+    },
+    { "text": "**ECS** → **Clusters**: delete `lab-ecs-cluster`." },
+    {
+      "text": "**ECS** → **Task definitions** → `lab-ecs-bistro`: select all revisions → **Actions** → **Deregister**, then **Delete**."
+    },
+    {
+      "text": "**EC2** → **Security Groups**: delete `lab-ecs-tasks-sg` and the load balancer's security group created by the console (once nothing uses them). **CloudWatch** → **Log groups**: delete `/ecs/lab-ecs-bistro`."
+    },
+    {
+      "text": "Keep `ecsTaskExecutionRole` if other ECS work uses it; otherwise delete it in IAM. Search for `lab-ecs` in ECS, EC2 and CloudWatch Logs to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS Fargate",
+      "usage": "2–4 tasks of 0.25 vCPU and 0.5 GB for about 1 hour",
+      "freeTier": false,
+      "cost": "About $0.03 (roughly $0.012 per task-hour)"
+    },
+    {
+      "service": "Application Load Balancer",
+      "usage": "1 ALB for about 1 hour",
+      "freeTier": true,
+      "cost": "About $0.03 per hour outside the free tier"
+    },
+    {
+      "service": "Public IPv4 addresses",
+      "usage": "Task and ALB addresses for about 1 hour",
+      "freeTier": true,
+      "cost": "$0.005 per address-hour outside the free tier"
+    },
+    {
+      "service": "Amazon CloudWatch Logs",
+      "usage": "A few KB",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Your containers need to read from DynamoDB. Which role gets the DynamoDB permissions?",
+      "answer": "The task role (assumed by the application). The task execution role is for ECS itself: pulling images, writing logs, reading secrets for the task definition."
+    },
+    {
+      "question": "How do you deploy a new version with no downtime, if you can afford double capacity for a few minutes?",
+      "answer": "A rolling update with minimum healthy 100% and maximum 200%: new tasks start and pass health checks before old ones stop."
+    },
+    {
+      "question": "A bad image keeps failing to start during a deployment. What stops it automatically?",
+      "answer": "The deployment circuit breaker, with rollback to the last completed deployment (or CloudWatch alarm-based rollback)."
+    },
+    {
+      "question": "Fargate or EC2 launch type for a team that doesn't want to manage servers and has spiky traffic?",
+      "answer": "Fargate: no instances to patch or scale, billed per task resources; EC2 suits steady, large, GPU or very cost-optimized workloads."
+    },
+    {
+      "question": "What network mode do Fargate tasks use, and what does it give each task?",
+      "answer": "`awsvpc`: every task gets its own elastic network interface, private IP and security groups."
+    }
+  ],
+  "extensions": [
+    "Add **service auto scaling** with a target tracking policy on average CPU 50%, min 2, max 4.",
+    "Move `MENU` to an SSM parameter and reference it under **secrets** in the task definition (the execution role then needs `ssm:GetParameters`).",
+    "Use the image you pushed in the ECR lab instead of the public `httpd` image."
+  ]
+}

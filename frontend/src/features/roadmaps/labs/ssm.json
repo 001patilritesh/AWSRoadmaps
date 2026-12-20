@@ -1,0 +1,251 @@
+{
+  "service": "ssm",
+  "title": "AWS Systems Manager Parameter Store — Per-environment configuration with SecureString, versions and labels",
+  "level": "intermediate",
+  "durationMinutes": 50,
+  "estimatedCost": "$0.00 (standard parameters and API calls at standard throughput are free)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A booking service runs in `dev` and `prod` with different settings and a database password per environment. You'll store its configuration as a Parameter Store hierarchy, encrypt the passwords as SecureString, load a whole environment with one call, release a setting change with versions and a label, and lock the dev function out of prod's parameters with an IAM policy on the path.",
+    "learn": [
+      "Organise parameters in a hierarchy such as `/app/env/name`",
+      "Choose String, StringList or SecureString",
+      "Load all parameters under a path with GetParametersByPath",
+      "Use parameter versions and labels to pin a value",
+      "Restrict access by path with IAM",
+      "Compare standard and advanced tiers, and Parameter Store with Secrets Manager and AppConfig"
+    ],
+    "services": [
+      {
+        "name": "AWS Systems Manager Parameter Store",
+        "role": "The `/lab-ssm/` parameter hierarchy"
+      },
+      { "name": "AWS KMS", "role": "The `aws/ssm` key that encrypts SecureString values" },
+      {
+        "name": "AWS Lambda",
+        "role": "The booking function that loads its environment's configuration"
+      },
+      { "name": "AWS IAM", "role": "A policy that limits the function to its own path" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/ssm/architecture.png",
+      "alt": "The booking function with STAGE dev loads every parameter under /lab-ssm/dev/ from Parameter Store, decrypting SecureStrings with the aws/ssm key; a request for /lab-ssm/prod/ is denied by its IAM policy."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(test events)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "fn",
+        "label": "lab-ssm-booking\n(STAGE = dev)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "dev",
+        "label": "/lab-ssm/dev/*",
+        "icon": "ssm",
+        "diagramIcon": "aws.management.SystemsManagerParameterStore",
+        "group": ["AWS Cloud — us-east-1", "Parameter Store"]
+      },
+      {
+        "id": "prod",
+        "label": "/lab-ssm/prod/*",
+        "icon": "ssm",
+        "diagramIcon": "aws.management.SystemsManagerParameterStore",
+        "group": ["AWS Cloud — us-east-1", "Parameter Store"]
+      },
+      { "id": "kms", "label": "aws/ssm key", "icon": "kms", "group": ["AWS Cloud — us-east-1"] }
+    ],
+    "flow": [
+      { "from": "learner", "to": "fn", "label": "Test event" },
+      { "from": "fn", "to": "dev", "label": "GetParametersByPath" },
+      { "from": "dev", "to": "kms", "label": "Decrypt SecureString" },
+      { "from": "prod", "to": "fn", "label": "STAGE = prod: AccessDenied", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Systems Manager, Lambda and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Parameters are regional.",
+    "Every resource in this lab is named `lab-ssm` or starts with `/lab-ssm/` or `lab-ssm-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "parameters",
+      "title": "Create the parameter hierarchy",
+      "goal": "Create six parameters: a String, a StringList and a SecureString for each of `dev` and `prod`.",
+      "why": "Parameter names are paths, so one call can load everything under `/lab-ssm/dev/` and one IAM statement can cover it. **String** holds plain text, **StringList** a comma-separated list, **SecureString** text encrypted with KMS. Standard parameters are free (up to 4 KB, 10,000 per region); **advanced** ones cost $0.05/month each and allow 8 KB and expiration policies.",
+      "steps": [
+        {
+          "text": "Open **Systems Manager** → **Parameter Store** (under **Application Tools**) → **Create parameter**."
+        },
+        {
+          "text": "Create these six parameters one by one (**Tier** `Standard`, **Data type** `text`). For SecureString keep **KMS key source** `My current account` and **KMS Key ID** `alias/aws/ssm`.",
+          "fields": [
+            { "field": "/lab-ssm/dev/max-guests — String", "value": "4" },
+            {
+              "field": "/lab-ssm/dev/payment-methods — StringList",
+              "value": "card,paypal,test-card"
+            },
+            {
+              "field": "/lab-ssm/dev/db-password — SecureString",
+              "value": "dev-Pa55word-not-secret"
+            },
+            { "field": "/lab-ssm/prod/max-guests — String", "value": "8" },
+            { "field": "/lab-ssm/prod/payment-methods — StringList", "value": "card,paypal" },
+            { "field": "/lab-ssm/prod/db-password — SecureString", "value": "prod-Xy7!q2-not-real" }
+          ]
+        },
+        {
+          "text": "Open `/lab-ssm/prod/db-password`: the value is hidden until you choose **Show decrypted value**."
+        }
+      ],
+      "verify": "**My parameters** lists six `/lab-ssm/` parameters with **Type** `String`, `StringList` and `SecureString`, each at **Version** `1`."
+    },
+    {
+      "id": "function",
+      "title": "Load an environment's configuration from code",
+      "goal": "Create `lab-ssm-booking`, which loads every parameter for its `STAGE`, with a role limited to `/lab-ssm/dev/`.",
+      "why": "`GetParametersByPath` with `Recursive` returns a whole subtree, and `WithDecryption` decrypts SecureStrings (the caller needs `kms:Decrypt` on the key; for `aws/ssm` that's granted through Parameter Store automatically). Scoping the IAM resource to the path keeps each environment's code away from the others' secrets.",
+      "steps": [
+        {
+          "text": "Create the role `lab-ssm-booking-role` for **Lambda** with `AWSLambdaBasicExecutionRole` and an inline policy `lab-ssm-dev-only` (replace the placeholder with your 12-digit account ID).",
+          "code": {
+            "language": "json",
+            "title": "lab-ssm-dev-only",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"DevConfigOnly\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"ssm:GetParametersByPath\", \"ssm:GetParameter\", \"ssm:GetParameters\"],\n      \"Resource\": [\n        \"arn:aws:ssm:us-east-1:REPLACE_WITH_ACCOUNT_ID:parameter/lab-ssm/dev\",\n        \"arn:aws:ssm:us-east-1:REPLACE_WITH_ACCOUNT_ID:parameter/lab-ssm/dev/*\"\n      ]\n    }\n  ]\n}"
+          },
+          "callout": { "kind": "warning", "text": "A new role can take ~10 seconds to be usable." }
+        },
+        {
+          "text": "Create the function `lab-ssm-booking` (Python 3.14 or the newest Python 3 listed, `arm64`, role `lab-ssm-booking-role`) with this code and **Deploy**. Add the environment variable `STAGE` = `dev`.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import os\n\nimport boto3\n\nSSM = boto3.client(\"ssm\")\n\n\ndef load_config(stage):\n    prefix = f\"/lab-ssm/{stage}/\"\n    params = SSM.get_parameters_by_path(Path=prefix, Recursive=True, WithDecryption=True)[\"Parameters\"]\n    return {p[\"Name\"].removeprefix(prefix): {\"value\": p[\"Value\"], \"type\": p[\"Type\"], \"version\": p[\"Version\"]}\n            for p in params}\n\n\ndef lambda_handler(event, context):\n    stage = os.environ[\"STAGE\"]\n    config = load_config(stage)\n    password = config[\"db-password\"][\"value\"]\n    result = {\n        \"stage\": stage,\n        \"maxGuests\": int(config[\"max-guests\"][\"value\"]),\n        \"paymentMethods\": config[\"payment-methods\"][\"value\"].split(\",\"),\n        \"dbPassword\": password[:4] + \"****\",\n        \"versions\": {name: item[\"version\"] for name, item in config.items()},\n    }\n    if \"label\" in event:\n        pinned = SSM.get_parameter(Name=f\"/lab-ssm/{stage}/max-guests:{event['label']}\")[\"Parameter\"]\n        result[\"maxGuestsPinned\"] = {\"value\": pinned[\"Value\"], \"version\": pinned[\"Version\"]}\n    return result\n"
+          }
+        },
+        { "text": "Create an empty test event `load` (`{}`) and choose **Test**." }
+      ],
+      "verify": "The response shows `\"stage\": \"dev\"`, `\"maxGuests\": 4`, `\"paymentMethods\": [\"card\", \"paypal\", \"test-card\"]`, `\"dbPassword\": \"dev-****\"` (decrypted, then masked), and every version `1`."
+    },
+    {
+      "id": "versions-labels",
+      "title": "Change a setting with versions and a label",
+      "goal": "Label version 1 of `max-guests` as `stable`, update the value to version 2, and read both.",
+      "why": "Every update creates a new **version** (the last 100 are kept). A **label** points to one version, so code can read `name:stable` while the latest value is still being tested, and you release by moving the label. Reading by name alone always returns the latest version.",
+      "steps": [
+        {
+          "text": "Open `/lab-ssm/dev/max-guests` → **History** tab → select version `1` → **Attach labels** → label `stable` → **Attach labels**."
+        },
+        { "text": "Choose **Edit**, change **Value** to `6` and **Save changes**." },
+        {
+          "text": "Create the test event `stable` and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "stable",
+            "content": "{\n  \"label\": \"stable\"\n}"
+          }
+        }
+      ],
+      "verify": "The response shows `\"maxGuests\": 6` with `versions.max-guests` `2`, and `maxGuestsPinned` `{\"value\": \"4\", \"version\": 1}` through the `stable` label."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: dev code asks for prod",
+      "goal": "Switch the function's `STAGE` to `prod` and see the IAM path restriction deny it.",
+      "why": "IAM evaluates the parameter ARN, which contains the full path, so a policy on `/lab-ssm/dev/*` can never read `/lab-ssm/prod/`. Combined with separate KMS keys per environment, even a mistake in configuration can't leak prod secrets into a dev deployment.",
+      "steps": [
+        { "text": "Change the environment variable `STAGE` to `prod`, **Save**, and run `load`." },
+        { "text": "Set `STAGE` back to `dev` and run `load` again." }
+      ],
+      "verify": "With `prod` the test fails with `AccessDeniedException ... is not authorized to perform: ssm:GetParametersByPath on resource: arn:aws:ssm:us-east-1:...:parameter/lab-ssm/prod/`. Back on `dev` it works."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Parameters aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "`KeyError: 'db-password'` or another name.",
+      "cause": "A parameter name differs (case, a missing slash, a space).",
+      "fix": "Compare the names in **My parameters** with the table: they must be exactly `/lab-ssm/dev/max-guests`, `/lab-ssm/dev/payment-methods`, `/lab-ssm/dev/db-password`."
+    },
+    {
+      "symptom": "`AccessDeniedException` even for `dev`.",
+      "cause": "The account ID in the inline policy is wrong, or the role isn't usable yet.",
+      "fix": "Paste the policy again with your account ID and wait ~10 seconds."
+    },
+    {
+      "symptom": "`ParameterVersionLabelNotFound` with the `stable` event.",
+      "cause": "The label wasn't attached, or it was attached on another parameter.",
+      "fix": "Open `/lab-ssm/dev/max-guests` → **History** and attach `stable` to version 1."
+    },
+    {
+      "symptom": "The password comes back encrypted (a long base64 string).",
+      "cause": "`WithDecryption` is false.",
+      "fix": "Keep `WithDecryption=True` in the call."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Parameter Store** → **My parameters**: select the six `/lab-ssm/` parameters → **Delete** → confirm."
+    },
+    {
+      "text": "**Lambda**: delete `lab-ssm-booking`. **CloudWatch** → **Log groups**: delete `/aws/lambda/lab-ssm-booking`."
+    },
+    { "text": "**IAM** → **Roles**: delete `lab-ssm-booking-role`." },
+    {
+      "text": "Search for `lab-ssm` in Parameter Store, Lambda, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Parameter Store (standard)",
+      "usage": "6 parameters, a few dozen API calls",
+      "freeTier": true,
+      "cost": "$0.00 — standard parameters and standard throughput are free"
+    },
+    {
+      "service": "AWS KMS (aws/ssm)",
+      "usage": "A few decrypts",
+      "freeTier": true,
+      "cost": "$0.00"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Where should a Lambda function's per-environment settings and a non-rotating API token live, cheaply?",
+      "answer": "In Parameter Store: String parameters for settings and a SecureString for the token, under a path per environment."
+    },
+    {
+      "question": "How do you load all settings for `prod` in one call?",
+      "answer": "`GetParametersByPath` with `Path=/app/prod/`, `Recursive=true` and `WithDecryption=true` for SecureStrings."
+    },
+    {
+      "question": "When do you need an advanced parameter?",
+      "answer": "For values over 4 KB (up to 8 KB), more than 10,000 parameters, or parameter policies such as expiration and notifications."
+    },
+    {
+      "question": "Secrets Manager or Parameter Store SecureString for a database password that must rotate automatically?",
+      "answer": "Secrets Manager, which has built-in rotation; Parameter Store has no rotation."
+    },
+    {
+      "question": "How can code read a fixed, reviewed version of a parameter while newer values are being tested?",
+      "answer": "Attach a label (e.g. `stable`) to that version and read `name:stable`, or read a specific version with `name:3`."
+    }
+  ],
+  "extensions": [
+    "Use a customer managed KMS key for `/lab-ssm/prod/db-password` and see that the role now also needs `kms:Decrypt` on it.",
+    "Create an advanced parameter with an **Expiration** policy and an EventBridge rule for its notification.",
+    "Reference `/lab-ssm/dev/max-guests` in a CloudFormation template with a `{{resolve:ssm:...}}` dynamic reference."
+  ]
+}

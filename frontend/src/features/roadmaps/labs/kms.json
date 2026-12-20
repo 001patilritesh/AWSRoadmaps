@@ -1,0 +1,307 @@
+{
+  "service": "kms",
+  "title": "AWS KMS — A customer managed key, key policy, Encrypt/Decrypt and envelope encryption",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "About $0.05 if you schedule the key for deletion the same day (keys cost $1 per month, prorated)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A payroll service must encrypt salary records so that only its own code can read them, and must be able to prove every use of the key. You'll create a customer managed KMS key whose key policy names the service's role, encrypt and decrypt small values directly with KMS, encrypt a large record with envelope encryption, and watch each call appear in CloudTrail. Then you'll break decryption twice: with the wrong encryption context and by removing the role from the key policy.",
+    "learn": [
+      "Create a symmetric customer managed key with an alias",
+      "Read a key policy: administrators, users and the account root statement",
+      "Call Encrypt and Decrypt, and know the 4 KB limit",
+      "Use envelope encryption with GenerateDataKey and AES-GCM",
+      "Bind ciphertext to an encryption context",
+      "Audit key use in CloudTrail, and know key rotation and deletion"
+    ],
+    "services": [
+      {
+        "name": "AWS KMS",
+        "role": "The customer managed key `alias/lab-kms-payroll` and its key policy"
+      },
+      { "name": "AWS Lambda", "role": "The payroll function that encrypts and decrypts" },
+      {
+        "name": "AWS CloudTrail",
+        "role": "Records every Encrypt, Decrypt and GenerateDataKey call"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/kms/architecture.png",
+      "alt": "The payroll function calls KMS to encrypt small values and to generate data keys, encrypts large records locally with AES-GCM and the data key, and decrypts the data key through KMS; CloudTrail records each call; decryption fails with the wrong encryption context or without key policy access."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(test events)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "fn",
+        "label": "lab-kms-payroll\n(Node.js, AES-256-GCM)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "key",
+        "label": "alias/lab-kms-payroll\n(key policy)",
+        "icon": "kms",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "record",
+        "label": "Encrypted record\n+ encrypted data key",
+        "diagramIcon": "aws.general.Disk",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "trail",
+        "label": "CloudTrail event history",
+        "icon": "cloudtrail",
+        "diagramIcon": "aws.management.Cloudtrail",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "fn", "label": "Test event" },
+      { "from": "fn", "to": "key", "label": "Encrypt / Decrypt / GenerateDataKey" },
+      { "from": "fn", "to": "record", "label": "AES-GCM with data key" },
+      { "from": "key", "to": "trail", "label": "Every key use", "kind": "logs" },
+      { "from": "key", "to": "fn", "label": "Wrong context / no policy: denied", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to KMS, Lambda, IAM and CloudTrail).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. KMS keys are regional.",
+    "Every resource in this lab is named `lab-kms` or starts with `lab-kms-`, so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks.",
+    "A customer managed key costs $1 per month, prorated by the hour, until it is scheduled for deletion. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "function",
+      "title": "Create the payroll function",
+      "goal": "Create `lab-kms-payroll` first, so its role can be named in the key policy.",
+      "why": "A key policy can only name principals that exist. The function uses Node.js because its built-in `crypto` module does AES-GCM for the envelope encryption part, and the AWS SDK for JavaScript is included in the runtime.",
+      "steps": [
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch**: **Function name** `lab-kms-payroll`, **Runtime** Node.js 24.x (or the newest Node.js listed), **Architecture** `arm64`, default execution role → **Create function**."
+        },
+        {
+          "text": "Replace `index.mjs` with this code and choose **Deploy**.",
+          "code": {
+            "language": "javascript",
+            "title": "index.mjs",
+            "content": "import { KMSClient, EncryptCommand, DecryptCommand, GenerateDataKeyCommand } from \"@aws-sdk/client-kms\";\nimport { createCipheriv, createDecipheriv, randomBytes } from \"node:crypto\";\n\nconst kms = new KMSClient({});\nconst KEY_ID = \"alias/lab-kms-payroll\";\nconst CONTEXT = { app: \"lab-kms\", purpose: \"payroll\" };\n\nconst b64 = (bytes) => Buffer.from(bytes).toString(\"base64\");\n\nasync function envelope(text) {\n  // 1. KMS returns a data key twice: in plain text and encrypted under the KMS key.\n  const key = await kms.send(new GenerateDataKeyCommand({ KeyId: KEY_ID, KeySpec: \"AES_256\", EncryptionContext: CONTEXT }));\n  // 2. Encrypt the record locally with the plain data key, then forget the plain key.\n  const iv = randomBytes(12);\n  const cipher = createCipheriv(\"aes-256-gcm\", Buffer.from(key.Plaintext), iv);\n  const data = Buffer.concat([cipher.update(text), cipher.final()]);\n  const stored = { encryptedKey: b64(key.CiphertextBlob), iv: b64(iv), tag: b64(cipher.getAuthTag()), data: b64(data) };\n  // 3. To read it back, ask KMS to decrypt only the small data key.\n  const plainKey = await kms.send(new DecryptCommand({ CiphertextBlob: Buffer.from(stored.encryptedKey, \"base64\"), EncryptionContext: CONTEXT }));\n  const decipher = createDecipheriv(\"aes-256-gcm\", Buffer.from(plainKey.Plaintext), Buffer.from(stored.iv, \"base64\"));\n  decipher.setAuthTag(Buffer.from(stored.tag, \"base64\"));\n  const back = Buffer.concat([decipher.update(Buffer.from(stored.data, \"base64\")), decipher.final()]).toString();\n  return { recordBytes: data.length, encryptedKeyBytes: key.CiphertextBlob.length, roundTripOk: back === text };\n}\n\nexport const handler = async (event) => {\n  if (event.action === \"encrypt\") {\n    const text = event.text.repeat(event.repeat ?? 1);\n    const r = await kms.send(new EncryptCommand({ KeyId: KEY_ID, Plaintext: Buffer.from(text), EncryptionContext: CONTEXT }));\n    return { ciphertext: b64(r.CiphertextBlob), keyId: r.KeyId, plaintextBytes: text.length };\n  }\n  if (event.action === \"decrypt\") {\n    const r = await kms.send(new DecryptCommand({ CiphertextBlob: Buffer.from(event.ciphertext, \"base64\"), EncryptionContext: event.context ?? CONTEXT }));\n    return { text: Buffer.from(r.Plaintext).toString(), keyId: r.KeyId };\n  }\n  if (event.action === \"envelope\") {\n    return envelope(event.text.repeat(event.repeat ?? 1));\n  }\n  throw new Error(`Unknown action: ${event.action}`);\n};\n"
+          }
+        },
+        {
+          "text": "Open **Configuration** → **Permissions** and note the execution role name.",
+          "callout": {
+            "kind": "note",
+            "text": "**Function role** — e.g. `lab-kms-payroll-role-ab12cd34`."
+          }
+        }
+      ],
+      "verify": "The function is deployed with runtime Node.js and a role named `lab-kms-payroll-role-…`."
+    },
+    {
+      "id": "create-key",
+      "title": "Create the key and read its policy",
+      "goal": "Create a symmetric customer managed key with alias `lab-kms-payroll`, administered by you and usable by the function's role.",
+      "why": "Every KMS key has exactly one **key policy**. The default one has a statement that lets the account's IAM policies grant access (`arn:aws:iam::ACCOUNT:root`), one for **key administrators** (manage, but not use) and one for **key users** (`kms:Encrypt`, `kms:Decrypt`, `kms:GenerateDataKey*`…). Without the root statement, IAM policies alone can't grant access to the key. Keys never leave KMS unencrypted.",
+      "steps": [
+        {
+          "text": "Open **Key Management Service (KMS)** → **Customer managed keys** → **Create key**."
+        },
+        {
+          "text": "Choose **Key type** `Symmetric`, **Key usage** `Encrypt and decrypt`, keep **Key material origin** `KMS` and **Single-Region key**, and choose **Next**. Enter **Alias** `lab-kms-payroll`, **Description** `Payroll records`, and choose **Next**."
+        },
+        {
+          "text": "**Key administrators**: select your own user or role. Keep **Allow key administrators to delete this key** selected. **Next**."
+        },
+        {
+          "text": "**Key users** (key usage permissions): select the **Function role**. **Next**, review the generated policy, and **Finish**."
+        },
+        {
+          "text": "Open the key → **Key policy** tab → **Switch to policy view** and find the three statements: `Enable IAM User Permissions`, `Allow access for Key Administrators`, `Allow use of the key`.",
+          "callout": {
+            "kind": "tip",
+            "text": "On **Key rotation**, you can turn on automatic yearly rotation: old key material is kept, so old ciphertext still decrypts."
+          }
+        }
+      ],
+      "verify": "**Customer managed keys** lists `lab-kms-payroll` as `Enabled`, `Symmetric`; the **Allow use of the key** statement names the function's role with `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*`, `kms:GenerateDataKey*` and `kms:DescribeKey`."
+    },
+    {
+      "id": "encrypt-decrypt",
+      "title": "Encrypt and decrypt directly with KMS",
+      "goal": "Encrypt a salary, decrypt it, and hit the 4 KB limit.",
+      "why": "**Encrypt** sends plaintext to KMS and gets ciphertext that includes the key ID, so **Decrypt** doesn't need the key ID for symmetric keys. KMS encrypts at most 4,096 bytes per call; it's meant for small secrets and data keys, not files.",
+      "steps": [
+        {
+          "text": "Create the test event `encrypt` and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "encrypt",
+            "content": "{\n  \"action\": \"encrypt\",\n  \"text\": \"employee=e-1042; salary=58200 EUR\"\n}"
+          },
+          "callout": {
+            "kind": "note",
+            "text": "**Ciphertext** — the long base64 `ciphertext` value in the response."
+          }
+        },
+        {
+          "text": "Create `decrypt` with your **Ciphertext** and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "decrypt",
+            "content": "{\n  \"action\": \"decrypt\",\n  \"ciphertext\": \"REPLACE_WITH_CIPHERTEXT\"\n}"
+          }
+        },
+        {
+          "text": "Create `too-big`, which repeats the text 200 times (about 7 KB), and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "too-big",
+            "content": "{\n  \"action\": \"encrypt\",\n  \"text\": \"employee=e-1042; salary=58200 EUR\",\n  \"repeat\": 200\n}"
+          }
+        }
+      ],
+      "verify": "`encrypt` returns a ciphertext and the key's ARN; `decrypt` returns the original text; `too-big` fails with `ValidationException` about the plaintext length, which must be less than or equal to 4096."
+    },
+    {
+      "id": "envelope",
+      "title": "Encrypt a large record with envelope encryption",
+      "goal": "Encrypt the 7 KB record with a data key and check it decrypts.",
+      "why": "**Envelope encryption**: KMS generates a data key, you encrypt the data locally with it and store only the encrypted data key next to the data. Large data never travels to KMS, one KMS call protects any amount of data, and decrypting needs only a small `Decrypt` of the data key. S3, EBS, DynamoDB and the AWS Encryption SDK all work this way.",
+      "steps": [
+        {
+          "text": "Create `envelope` and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "envelope",
+            "content": "{\n  \"action\": \"envelope\",\n  \"text\": \"employee=e-1042; salary=58200 EUR\",\n  \"repeat\": 200\n}"
+          }
+        },
+        {
+          "text": "Open **CloudTrail** → **Event history**, filter **Event source** `kms.amazonaws.com`, and open the newest `GenerateDataKey` and `Decrypt` events. Find `requestParameters.encryptionContext` and the `resources` entry with your key ARN."
+        }
+      ],
+      "verify": "`envelope` returns `recordBytes` about `6800`, `encryptedKeyBytes` around `184` and `\"roundTripOk\": true`. CloudTrail shows `Encrypt`, `Decrypt` and `GenerateDataKey` calls by the function's role with `{\"app\": \"lab-kms\", \"purpose\": \"payroll\"}` as encryption context."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: wrong context, then no key access",
+      "goal": "Decrypt with a different encryption context, then remove the role from the key policy and try again.",
+      "why": "The **encryption context** is extra authenticated data: the exact same pairs must be supplied to decrypt, and they're logged, so a ciphertext copied to another purpose fails. Access to a key needs the key policy (directly or by allowing IAM); removing the key user statement cuts the function off at once, whatever its IAM policies say.",
+      "steps": [
+        {
+          "text": "Create `wrong-context` with your **Ciphertext** and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "wrong-context",
+            "content": "{\n  \"action\": \"decrypt\",\n  \"ciphertext\": \"REPLACE_WITH_CIPHERTEXT\",\n  \"context\": { \"app\": \"lab-kms\", \"purpose\": \"marketing\" }\n}"
+          }
+        },
+        {
+          "text": "In KMS, open `lab-kms-payroll` → **Key policy** → **Key users** → select the function's role → **Remove** → confirm. Run `decrypt` again (wait ~1 minute if it still works)."
+        },
+        {
+          "text": "Repair: **Key users** → **Add** → the function's role → **Add**. Run `decrypt` once more."
+        }
+      ],
+      "verify": "`wrong-context` fails with `InvalidCiphertextException`. Without key user access `decrypt` fails with `AccessDeniedException ... is not authorized to perform: kms:Decrypt`. After the repair it returns the salary text again."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "`NotFoundException: Alias arn:aws:kms:...:alias/lab-kms-payroll is not found`.",
+      "cause": "The key is in another region, or the alias was typed differently.",
+      "fix": "Create or look for the key in **US East (N. Virginia)** with alias `lab-kms-payroll` exactly."
+    },
+    {
+      "symptom": "`AccessDeniedException` from the start.",
+      "cause": "The function's role wasn't added as a key user, or the role was recreated.",
+      "fix": "Open the key → **Key users** → **Add** the current function role."
+    },
+    {
+      "symptom": "`InvalidCiphertextException` on `decrypt` with the right context.",
+      "cause": "The ciphertext was cut or changed while copying.",
+      "fix": "Run `encrypt` again and copy the whole `ciphertext` value."
+    },
+    {
+      "symptom": "`Cannot find package '@aws-sdk/client-kms'` or `Cannot use import statement`.",
+      "cause": "The runtime isn't Node.js 18 or later, or the file is `index.js` instead of `index.mjs`.",
+      "fix": "Use Node.js 24.x (or the newest) and keep the code in `index.mjs`."
+    },
+    {
+      "symptom": "Changes to key users don't take effect right away.",
+      "cause": "Key policy changes are eventually consistent (usually seconds, up to a few minutes).",
+      "fix": "Wait a minute and test again."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**KMS** → **Customer managed keys**: select `lab-kms-payroll` → **Key actions** → **Schedule key deletion**, set the waiting period to `7` days, confirm and **Schedule deletion**.",
+      "callout": {
+        "kind": "warning",
+        "text": "A deleted key can't be recovered and anything encrypted with it becomes unreadable. Only the minimum 7-day wait lets you cancel."
+      }
+    },
+    {
+      "text": "**Lambda**: delete `lab-kms-payroll`. **CloudWatch** → **Log groups**: delete `/aws/lambda/lab-kms-payroll`."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete the role starting with `lab-kms-payroll-role-` and its `AWSLambdaBasicExecutionRole-` policy."
+    },
+    {
+      "text": "Search for `lab-kms` in KMS (aliases), Lambda, CloudWatch Logs and IAM to confirm only the key pending deletion is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "KMS customer managed key",
+      "usage": "1 key for a few hours until scheduled for deletion",
+      "freeTier": false,
+      "cost": "About $0.01–$0.05 ($1 per month, prorated hourly)"
+    },
+    {
+      "service": "KMS requests",
+      "usage": "A few dozen requests",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (20,000 requests a month)"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "You must encrypt 10 MB files with a KMS key. Why can't you call Encrypt, and what do you do instead?",
+      "answer": "Encrypt accepts at most 4 KB. Use envelope encryption: GenerateDataKey, encrypt locally with the data key, store the encrypted data key with the file (the AWS Encryption SDK does this)."
+    },
+    {
+      "question": "An IAM policy allows `kms:Decrypt` on a key, but calls are denied. What's missing?",
+      "answer": "The key policy doesn't allow it: either it lacks the statement enabling IAM policies for the account, or it doesn't name the principal."
+    },
+    {
+      "question": "What does an encryption context add?",
+      "answer": "Authenticated, non-secret key-value data that must match exactly on decrypt and is logged in CloudTrail, binding ciphertext to its purpose."
+    },
+    {
+      "question": "AWS managed key (`aws/s3`) or customer managed key: which can you control the key policy and rotation of?",
+      "answer": "The customer managed key: you edit its policy, enable or disable it, set rotation and schedule deletion; AWS managed keys are controlled by AWS."
+    },
+    {
+      "question": "How do you share encrypted data with another AWS account?",
+      "answer": "Use a customer managed key and allow the other account in its key policy (and they allow their principals in IAM), or use grants; AWS managed keys can't be shared."
+    }
+  ],
+  "extensions": [
+    "Turn on **automatic key rotation** and look at the rotation date; encrypt and decrypt again to see old and new ciphertext both work.",
+    "Use a **grant** instead of the key policy to give a second function temporary `kms:Decrypt` access.",
+    "Set an S3 bucket's default encryption to `lab-kms-payroll` and see the `GenerateDataKey` calls S3 makes in CloudTrail."
+  ]
+}

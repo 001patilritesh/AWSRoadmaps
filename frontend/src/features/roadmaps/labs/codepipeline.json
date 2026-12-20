@@ -1,0 +1,269 @@
+{
+  "service": "codepipeline",
+  "title": "AWS CodePipeline — Source, build, manual approval and deploy for a bakery's website",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.05 (a few pipeline action minutes and build minutes)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A bakery updates its website often and wants every change checked, approved by the owner, and published without anyone copying files by hand. You'll build a pipeline that starts when a new zip lands in S3, tests and stamps the page with CodeBuild, waits for a manual approval, then deploys the page to a website bucket. Then you'll release a broken change and reject another to see where the pipeline stops.",
+    "learn": [
+      "Know pipelines, stages, actions, artifacts and executions",
+      "Create a pipeline with S3 source, CodeBuild build and S3 deploy actions",
+      "Add a manual approval action between stages",
+      "Follow artifacts between actions",
+      "Retry, stop and release changes; read execution history",
+      "Know V2 pipeline triggers, variables and other deploy providers"
+    ],
+    "services": [
+      { "name": "AWS CodePipeline", "role": "The pipeline and its executions" },
+      { "name": "AWS CodeBuild", "role": "Tests and stamps the page" },
+      {
+        "name": "Amazon S3",
+        "role": "The source bucket (versioned), the artifact store and the website bucket"
+      },
+      { "name": "AWS IAM", "role": "The pipeline's and build project's service roles" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/codepipeline/architecture.png",
+      "alt": "Uploading site.zip to the source bucket starts the pipeline; the Build stage runs CodeBuild, the Approve stage waits for a person, and the Deploy stage extracts the page into the website bucket; a failing test stops the pipeline at Build."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(upload, approve)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "source",
+        "label": "lab-pipeline-src-<account ID>\nsite.zip (versioned)",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "pipeline",
+        "label": "lab-pipeline-bakery\nSource → Build → Approve → Deploy",
+        "icon": "codepipeline",
+        "diagramIcon": "aws.devtools.Codepipeline",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "build",
+        "label": "lab-pipeline-build",
+        "icon": "codebuild",
+        "diagramIcon": "aws.devtools.Codebuild",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "site",
+        "label": "lab-pipeline-site-<account ID>\nindex.html",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "source", "label": "Upload site.zip" },
+      { "from": "source", "to": "pipeline", "label": "Start execution" },
+      { "from": "pipeline", "to": "build", "label": "Build stage" },
+      { "from": "learner", "to": "pipeline", "label": "Approve" },
+      { "from": "pipeline", "to": "site", "label": "Deploy (extract)" },
+      {
+        "from": "build",
+        "to": "pipeline",
+        "label": "Test fails: stops at Build",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to CodePipeline, CodeBuild, S3 and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "A text editor and a way to make .zip files on your computer.",
+    "Every resource in this lab is named `lab-pipeline` or starts with `lab-pipeline-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "buckets",
+      "title": "Create the buckets and the first source zip",
+      "goal": "Create a versioned source bucket and a website bucket, and upload `site.zip`.",
+      "why": "An S3 source action watches one object key and needs **versioning** on the bucket, so each execution can point at the exact version it used. The site bucket stays private here; you'll open the page through the console.",
+      "steps": [
+        {
+          "text": "Create two buckets (your 12-digit account ID in place of `ACCOUNT_ID`): `lab-pipeline-src-ACCOUNT_ID` with **Bucket Versioning** `Enable`, and `lab-pipeline-site-ACCOUNT_ID` with defaults.",
+          "callout": {
+            "kind": "note",
+            "text": "**Source bucket** and **Site bucket** names — e.g. `lab-pipeline-src-111122223333`, `lab-pipeline-site-111122223333`."
+          }
+        },
+        {
+          "text": "On your computer, create `index.html`.",
+          "code": {
+            "language": "text",
+            "title": "index.html",
+            "content": "<!doctype html>\n<html>\n  <head><title>Lab Pipeline Bakery</title></head>\n  <body>\n    <h1>Lab Pipeline Bakery</h1>\n    <p>Today: sourdough and cinnamon rolls</p>\n    <p>Build: BUILD_NUMBER</p>\n  </body>\n</html>\n"
+          }
+        },
+        {
+          "text": "Create `buildspec.yml` next to it.",
+          "code": {
+            "language": "yaml",
+            "title": "buildspec.yml",
+            "content": "version: 0.2\n\nphases:\n  build:\n    commands:\n      - grep -q \"<title>Lab Pipeline Bakery</title>\" index.html || (echo \"Test failed - page title missing\" && exit 1)\n      - sed -i \"s/BUILD_NUMBER/$CODEBUILD_BUILD_NUMBER/\" index.html\n\nartifacts:\n  files:\n    - index.html\n"
+          }
+        },
+        {
+          "text": "Zip both files (not their folder) as `site.zip` and upload it to the root of the **Source bucket**."
+        }
+      ],
+      "verify": "The source bucket has `site.zip` with **Bucket Versioning** `Enabled`; the site bucket is empty."
+    },
+    {
+      "id": "pipeline",
+      "title": "Create the pipeline",
+      "goal": "Create `lab-pipeline-bakery` with Source (S3), Build (CodeBuild) and Deploy (S3) stages.",
+      "why": "A **pipeline** is a sequence of **stages**, each with one or more **actions** (in parallel or in order). Actions pass **artifacts** (zips stored in an artifact bucket): here `SourceArtifact` from S3 to CodeBuild, and `BuildArtifact` from CodeBuild to the deploy action. Each run is an **execution**; V2 pipelines bill per action-minute and support triggers with filters and variables.",
+      "steps": [
+        {
+          "text": "Open **CodePipeline** → **Pipelines** → **Create pipeline** → **Build custom pipeline** → **Next**."
+        },
+        {
+          "text": "Enter **Pipeline name** `lab-pipeline-bakery`, **Execution mode** `Queued` (or `Superseded`), **Service role** `New service role`, and **Next**."
+        },
+        {
+          "text": "Source: **Source provider** `Amazon S3`, **Bucket** your **Source bucket**, **S3 object key** `site.zip`, **Change detection options** `Amazon CloudWatch Events (recommended)` / EventBridge. **Next**."
+        },
+        {
+          "text": "Build: **Build provider** `AWS CodeBuild`, choose **Create project**. In the pop-up: **Project name** `lab-pipeline-build`, **Managed image**, **Amazon Linux**, image `aws/codebuild/amazonlinux-x86_64-standard:5.0`, **New service role**, **Use a buildspec file** → **Continue to CodePipeline**. Back in the wizard, **Next**."
+        },
+        {
+          "text": "Skip the test stage if offered. Deploy: **Deploy provider** `Amazon S3`, **Bucket** your **Site bucket**, select **Extract file before deploy**. **Next** → **Create pipeline**."
+        }
+      ],
+      "verify": "The pipeline starts its first execution automatically. All three stages turn green (`Succeeded`) within a few minutes. In the site bucket, open `index.html` (**Open**) and see `Build: 1`."
+    },
+    {
+      "id": "approval",
+      "title": "Add a manual approval",
+      "goal": "Insert an `Approve` stage with a manual approval action between Build and Deploy, and approve a change.",
+      "why": "A **manual approval** action pauses the execution until someone with `codepipeline:PutApprovalResult` approves or rejects (optionally notified through SNS, with a review URL). It's the classic gate before production; it expires after 7 days.",
+      "steps": [
+        {
+          "text": "Open the pipeline → **Edit**. Between **Build** and **Deploy**, choose **+ Add stage**, name it `Approve`, **Add stage**."
+        },
+        {
+          "text": "In `Approve`, choose **+ Add action group**: **Action name** `OwnerApproval`, **Action provider** `Manual approval`, **Comments** `Check the new menu text`. **Done**, then **Save** → **Save**."
+        },
+        {
+          "text": "Change the menu line in `index.html` to `Today: rye bread and apple pie`, zip again as `site.zip` and upload it to the source bucket (replacing it)."
+        },
+        {
+          "text": "Watch the pipeline: when **Approve** shows **Review**, choose it, add a comment, and **Approve**."
+        }
+      ],
+      "verify": "The new execution stops at `Approve` with status `In progress` until you approve; then **Deploy** runs and the page shows `rye bread and apple pie` with a higher build number. **Execution history** lists both executions with their source versions."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a failing build and a rejection",
+      "goal": "Upload a page without its title so the build test fails; then reject a good change.",
+      "why": "A failed action stops its stage, and later stages don't run, so the broken page never reaches the site. You can **Retry** a failed stage (for flaky failures) or fix the source; a rejected approval also fails the execution. **Stop execution** can abandon or finish in-progress actions.",
+      "steps": [
+        {
+          "text": "Remove the line with `<title>` from `index.html`, zip and upload `site.zip`. Watch the **Build** stage, then open **View details** → **Build logs**."
+        },
+        {
+          "text": "Put the `<title>` line back, change the menu text again, zip and upload. When **Approve** asks for a review, choose **Reject** with a comment."
+        },
+        { "text": "Open the site bucket's `index.html` and the pipeline's **Execution history**." }
+      ],
+      "verify": "The first execution is `Failed` at **Build** with the log line `Test failed - page title missing`; Approve and Deploy never ran. The second execution is `Failed` at **Approve** with your rejection comment. The site still shows `rye bread and apple pie`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Creating the source action fails: the bucket must have versioning enabled.",
+      "cause": "Versioning is off on the source bucket.",
+      "fix": "Enable **Bucket Versioning** on `lab-pipeline-src-…` and continue."
+    },
+    {
+      "symptom": "Uploading a new zip doesn't start the pipeline.",
+      "cause": "Change detection wasn't set up, or the object key differs (`site.zip` at the bucket root).",
+      "fix": "Upload to the exact key `site.zip`, or choose **Release change** on the pipeline to start it manually."
+    },
+    {
+      "symptom": "Build fails with `YAML_FILE_ERROR` or `BUILDSPEC_FILE_NOT_FOUND`.",
+      "cause": "`buildspec.yml` isn't at the zip's root.",
+      "fix": "Zip the two files themselves, not their folder."
+    },
+    {
+      "symptom": "Deploy succeeds but the site bucket has `BuildArtifact.zip` or a folder.",
+      "cause": "**Extract file before deploy** wasn't selected.",
+      "fix": "Edit the Deploy action, select **Extract file before deploy**, and release a change."
+    },
+    {
+      "symptom": "The Build stage fails with access errors on the artifact bucket.",
+      "cause": "The build project was created outside the pipeline wizard, so its role lacks access to the pipeline's artifact bucket.",
+      "fix": "Create the project from the wizard's **Create project**, or add S3 access to `codepipeline-us-east-1-*` to its role."
+    }
+  ],
+  "cleanup": [
+    { "text": "**CodePipeline**: delete `lab-pipeline-bakery`." },
+    {
+      "text": "**CodeBuild**: delete `lab-pipeline-build`. **CloudWatch** → **Log groups**: delete `/aws/codebuild/lab-pipeline-build`."
+    },
+    {
+      "text": "**S3**: empty and delete `lab-pipeline-src-…` (all versions) and `lab-pipeline-site-…`. In the pipeline artifact bucket `codepipeline-us-east-1-…`, delete the `lab-pipeline-bakery` folder (delete the bucket only if nothing else uses it)."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete `AWSCodePipelineServiceRole-us-east-1-lab-pipeline-bakery` and `codebuild-lab-pipeline-build-service-role` with their policies. Also delete the EventBridge rule created for the source, if listed."
+    },
+    {
+      "text": "Search for `lab-pipeline` in CodePipeline, CodeBuild, S3, EventBridge and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS CodePipeline (V2)",
+      "usage": "4–5 executions of a few action-minutes",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (100 action-minutes a month), otherwise $0.002 per action-minute"
+    },
+    {
+      "service": "AWS CodeBuild",
+      "usage": "A few build minutes",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    },
+    {
+      "service": "Amazon S3",
+      "usage": "A few small objects and versions",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "How do you require a person to approve before production deploys?",
+      "answer": "Add a manual approval action (optionally with SNS notification) in a stage before the production deploy stage."
+    },
+    {
+      "question": "What carries files from the build action to the deploy action?",
+      "answer": "Output and input artifacts, stored by CodePipeline in its artifact S3 bucket."
+    },
+    {
+      "question": "A deploy failed because of a transient error. How do you rerun only that stage?",
+      "answer": "Use **Retry** on the failed stage (failed actions only, or all actions in the stage)."
+    },
+    {
+      "question": "Why must an S3 source bucket be versioned?",
+      "answer": "So each execution references the exact object version that triggered it."
+    },
+    {
+      "question": "Name three deploy action providers besides S3.",
+      "answer": "CodeDeploy, CloudFormation, Elastic Beanstalk, ECS (rolling or blue/green), AppConfig, Lambda and others."
+    }
+  ],
+  "extensions": [
+    "Add an SNS topic to the approval action so the approver gets an email with a link.",
+    "Replace the S3 deploy with a CloudFormation deploy action that updates a stack from the build artifact.",
+    "Connect a GitHub repository with a CodeConnections source and add a V2 trigger filtered on the `main` branch."
+  ]
+}

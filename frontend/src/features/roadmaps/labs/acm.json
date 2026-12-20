@@ -1,0 +1,301 @@
+{
+  "service": "acm",
+  "title": "AWS Certificate Manager — Public certificate validation and HTTPS on a load balancer",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.05 if you clean up the same day (ACM is free; the load balancer is billed by the hour)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A startup is moving its site to HTTPS. You'll request a free public certificate and see how ACM proves domain ownership with a DNS record, then put HTTPS on an Application Load Balancer with a certificate you import, redirect HTTP to HTTPS, and see exactly what browsers do with a certificate they don't trust. Along the way you'll learn where AWS Private CA fits and why certificates for CloudFront live in us-east-1.",
+    "learn": [
+      "Request a public certificate and validate it with DNS (or email)",
+      "Know what ACM renews automatically and what it doesn't",
+      "Import a certificate and attach it to an HTTPS listener",
+      "Redirect HTTP to HTTPS at the load balancer",
+      "Read browser certificate errors: untrusted issuer, name mismatch",
+      "Know when to use AWS Private CA, and which regions certificates must be in"
+    ],
+    "services": [
+      {
+        "name": "AWS Certificate Manager",
+        "role": "A requested public certificate and an imported one"
+      },
+      {
+        "name": "Elastic Load Balancing (ALB)",
+        "role": "Terminates TLS with the certificate and redirects HTTP"
+      },
+      {
+        "name": "AWS CloudShell",
+        "role": "Generates a self-signed certificate with openssl for the import"
+      },
+      {
+        "name": "Amazon Route 53 (optional)",
+        "role": "Hosts the DNS validation record if you own a domain there"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/acm/architecture.png",
+      "alt": "You request a public certificate, which waits for a DNS validation record; you import a self-signed certificate generated in CloudShell and attach it to the load balancer's HTTPS listener; HTTP requests are redirected to HTTPS; the browser warns because the certificate isn't from a trusted authority."
+    },
+    "nodes": [
+      { "id": "learner", "label": "Your browser", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "cloudshell",
+        "label": "CloudShell (openssl)",
+        "icon": "cloudshell",
+        "diagramIcon": "aws.devtools.Cloudshell",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "acm",
+        "label": "ACM\nrequested + imported certificates",
+        "icon": "acm",
+        "diagramIcon": "aws.security.CertificateManager",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "dns",
+        "label": "_abc.yourdomain CNAME\n(DNS validation)",
+        "icon": "route53",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "alb",
+        "label": "lab-acm-alb\n(HTTPS 443, HTTP 80 → 443)",
+        "icon": "elb",
+        "diagramIcon": "aws.network.ElbApplicationLoadBalancer",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      }
+    ],
+    "flow": [
+      { "from": "acm", "to": "dns", "label": "Validate ownership" },
+      { "from": "cloudshell", "to": "acm", "label": "Import self-signed cert" },
+      { "from": "learner", "to": "alb", "label": "http:// → redirect → https://" },
+      { "from": "alb", "to": "acm", "label": "Uses certificate" },
+      { "from": "alb", "to": "learner", "label": "Untrusted issuer warning", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to ACM, EC2/ELB and CloudShell).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. ACM certificates are regional, and CloudFront only uses certificates from us-east-1.",
+    "Optional: a domain whose DNS you control (ideally a Route 53 hosted zone). Without one, the requested certificate stays `Pending validation`, which is still enough to learn the flow.",
+    "Generating the certificate to import needs a few commands, typed only in **AWS CloudShell** inside the console.",
+    "Every resource in this lab is named `lab-acm` or starts with `lab-acm-`, so you can find and delete them all at the end.",
+    "The load balancer is billed by the hour. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "request",
+      "title": "Request a public certificate with DNS validation",
+      "goal": "Request a certificate for `lab-acm.yourdomain` (or `lab-acm.example.com` if you have no domain) and find its validation record.",
+      "why": "Public certificates from ACM are free and trusted by browsers. ACM must check you control the domain: **DNS validation** asks you to create one CNAME record and then renews automatically for as long as the record stays; **email validation** sends approval emails and needs action at every renewal. ACM certificates can't be exported (except paid exportable public certificates); you use them with integrated services such as ELB, CloudFront, API Gateway and App Runner.",
+      "steps": [
+        {
+          "text": "Open **Certificate Manager** → **Request** → **Request a public certificate** → **Next**."
+        },
+        {
+          "text": "Enter these values and choose **Request**.",
+          "fields": [
+            {
+              "field": "Fully qualified domain name",
+              "value": "lab-acm.yourdomain.com (your domain) or lab-acm.example.com"
+            },
+            { "field": "Allow export", "value": "Disable export" },
+            { "field": "Validation method", "value": "DNS validation - recommended" },
+            { "field": "Key algorithm", "value": "RSA 2048" },
+            { "field": "Tags", "value": "Name = lab-acm-public" }
+          ]
+        },
+        {
+          "text": "Open the certificate. Under **Domains**, note the **CNAME name** and **CNAME value**. If your domain is in Route 53, choose **Create records in Route 53** → **Create records** and wait a few minutes.",
+          "callout": {
+            "kind": "tip",
+            "text": "Without a domain you own, leave it `Pending validation`; ACM gives up after 72 hours and the request costs nothing."
+          }
+        }
+      ],
+      "verify": "The certificate shows **Status** `Pending validation` with a CNAME name like `_3b1c….lab-acm.yourdomain.com.` and a value ending in `acm-validations.aws.`; with a Route 53 domain it changes to `Issued` within minutes and shows **Renewal eligibility** `Eligible`."
+    },
+    {
+      "id": "generate",
+      "title": "Generate a certificate to import",
+      "goal": "Create a self-signed certificate and private key for `lab-acm.internal` in CloudShell.",
+      "why": "ACM can also **import** certificates from any issuer, for example from a corporate CA. Imported certificates are free but not renewed by ACM: you re-import before expiry, and ACM emits `ACM Certificate Approaching Expiration` events to EventBridge to remind you. A self-signed certificate encrypts traffic but no browser trusts it.",
+      "steps": [
+        { "text": "Open **CloudShell** (the `>_` icon) and wait for the prompt." },
+        {
+          "text": "Run these commands.",
+          "code": {
+            "language": "bash",
+            "title": "Self-signed certificate",
+            "content": "openssl req -x509 -newkey rsa:2048 -nodes -days 30 \\\n  -keyout lab-acm.key -out lab-acm.crt \\\n  -subj \"/CN=lab-acm.internal\" -addext \"subjectAltName=DNS:lab-acm.internal\"\nopenssl x509 -in lab-acm.crt -noout -subject -issuer -enddate\ncat lab-acm.crt\ncat lab-acm.key"
+          },
+          "callout": {
+            "kind": "warning",
+            "text": "This private key is only for the lab. Never paste a real private key into a terminal you share or into notes."
+          }
+        }
+      ],
+      "verify": "`openssl x509` shows the same **subject** and **issuer** `CN = lab-acm.internal` (self-signed) and an end date 30 days from now; `cat` prints a block starting `-----BEGIN CERTIFICATE-----` and one starting `-----BEGIN PRIVATE KEY-----`."
+    },
+    {
+      "id": "import",
+      "title": "Import it into ACM",
+      "goal": "Import `lab-acm.crt` and `lab-acm.key` as a certificate tagged `lab-acm-imported`.",
+      "why": "The import needs the certificate body, its private key (unencrypted, PEM) and, for CA-issued certificates, the chain. ACM stores the key encrypted and never shows it again.",
+      "steps": [
+        { "text": "Open **Certificate Manager** → **Import**." },
+        {
+          "text": "Paste the whole output of `cat lab-acm.crt` (including the BEGIN/END lines) into **Certificate body** and of `cat lab-acm.key` into **Certificate private key**. Leave **Certificate chain** empty. Add the tag **Name** `lab-acm-imported` → **Next** → **Import**."
+        }
+      ],
+      "verify": "The certificate list shows a certificate for `lab-acm.internal` with **Type** `Imported`, **Status** `Issued`, **Renewal eligibility** `Ineligible` and an expiry date 30 days away."
+    },
+    {
+      "id": "https-alb",
+      "title": "Serve HTTPS from a load balancer",
+      "goal": "Create `lab-acm-alb` with an HTTPS listener using the imported certificate and a fixed response, and an HTTP listener that redirects.",
+      "why": "The load balancer **terminates TLS**: it decrypts with the certificate, so targets can receive plain HTTP (or re-encrypted HTTPS). A **security policy** chooses the TLS versions and ciphers. Redirecting port 80 to 443 is the standard way to force HTTPS. A fixed-response action lets you test TLS without any servers.",
+      "steps": [
+        {
+          "text": "Open **EC2** → **Security Groups** → **Create security group**: **Name** `lab-acm-alb-sg`, the default VPC, inbound rules **HTTP** and **HTTPS** from `Anywhere-IPv4` → **Create security group**."
+        },
+        {
+          "text": "Open **Load Balancers** → **Create load balancer** → **Application Load Balancer** → **Create**, with these values.",
+          "fields": [
+            { "field": "Load balancer name", "value": "lab-acm-alb" },
+            { "field": "Scheme", "value": "Internet-facing" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Availability Zones", "value": "us-east-1a and us-east-1b" },
+            { "field": "Security groups", "value": "lab-acm-alb-sg (remove default)" },
+            { "field": "Listener 1", "value": "HTTPS : 443" },
+            {
+              "field": "Default action (HTTPS)",
+              "value": "Return fixed response — 200, text/plain, Hello over TLS from lab-acm"
+            },
+            {
+              "field": "Default SSL/TLS server certificate",
+              "value": "From ACM → lab-acm.internal"
+            },
+            { "field": "Security policy", "value": "The recommended default (TLS 1.3 policy)" }
+          ]
+        },
+        {
+          "text": "Choose **Add listener**: **HTTP : 80** with **Default action** `Redirect to URL` → **URI parts**, **Protocol** `HTTPS`, **Port** `443`, **Status code** `301`. Choose **Create load balancer** and wait for `Active`.",
+          "callout": {
+            "kind": "note",
+            "text": "**ALB DNS name** — e.g. `lab-acm-alb-123456.us-east-1.elb.amazonaws.com`."
+          }
+        },
+        { "text": "In your browser, open `http://` followed by the **ALB DNS name**." }
+      ],
+      "verify": "The browser is redirected to `https://…` and shows a certificate warning. After you choose to continue (for example **Advanced** → **Proceed**), the page shows `Hello over TLS from lab-acm`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: read the certificate errors",
+      "goal": "Inspect why the browser rejects the certificate, and see that a public certificate is the fix.",
+      "why": "Browsers check that the certificate chains to a trusted root, that a name in it matches the host name, and that it's within its validity dates. Here two checks fail: the issuer is the certificate itself, and `lab-acm.internal` doesn't match the ALB's DNS name. A public ACM certificate for a domain you own, with a DNS record (often a Route 53 alias) pointing that name at the load balancer, passes all three.",
+      "steps": [
+        {
+          "text": "On the warning page, open the certificate details (click the warning or the padlock → certificate). Read **Issued to**, **Issued by** and the error code."
+        },
+        {
+          "text": "In **Certificate Manager**, try to delete the imported certificate while the load balancer uses it: select it → **Delete**."
+        },
+        {
+          "text": "If you own a domain and your requested certificate is `Issued`, open the ALB's HTTPS listener → **Manage certificates**/**Edit** and set it as default; then point a DNS record for that name at the ALB and open `https://` + that name."
+        }
+      ],
+      "verify": "The browser reports errors such as `NET::ERR_CERT_AUTHORITY_INVALID` and/or `NET::ERR_CERT_COMMON_NAME_INVALID`, with issuer and subject both `lab-acm.internal`. ACM refuses to delete a certificate that's in use (`ResourceInUseException`). With your own domain and issued certificate, the padlock shows a valid connection."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The certificate isn't offered when creating the HTTPS listener.",
+      "cause": "It's in another region or not `Issued`.",
+      "fix": "Import or request it in **US East (N. Virginia)**, the load balancer's region."
+    },
+    {
+      "symptom": "Import fails with `The private key is not supported` or `Could not validate the certificate with the certificate chain`.",
+      "cause": "The key or certificate was cut while pasting, or something was put in the chain field.",
+      "fix": "Paste the complete BEGIN/END blocks again and leave **Certificate chain** empty."
+    },
+    {
+      "symptom": "DNS validation stays `Pending validation` although you created the record.",
+      "cause": "The CNAME was created in the wrong zone, or with the domain appended twice by your DNS provider.",
+      "fix": "Check with your provider that the record name is exactly the **CNAME name** ACM shows; many providers append the domain automatically."
+    },
+    {
+      "symptom": "The ALB DNS name doesn't respond.",
+      "cause": "The security group lacks 80/443, or the load balancer is still provisioning.",
+      "fix": "Allow HTTP and HTTPS in `lab-acm-alb-sg` and wait for `Active`."
+    },
+    {
+      "symptom": "A certificate is missing when setting up CloudFront.",
+      "cause": "CloudFront only uses ACM certificates from us-east-1.",
+      "fix": "Request or import the certificate in **US East (N. Virginia)**."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**EC2** → **Load Balancers**: delete `lab-acm-alb`. Then **Security Groups**: delete `lab-acm-alb-sg` (after the load balancer is gone)."
+    },
+    {
+      "text": "**Certificate Manager**: delete the imported `lab-acm.internal` certificate and the requested `lab-acm` certificate. If you created a validation CNAME in Route 53, delete that record too."
+    },
+    { "text": "In **CloudShell**, run `rm lab-acm.key lab-acm.crt`." },
+    {
+      "text": "Search for `lab-acm` in ACM, EC2 (load balancers, security groups) and CloudShell to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS Certificate Manager",
+      "usage": "1 public certificate request and 1 imported certificate",
+      "freeTier": true,
+      "cost": "$0.00 — public and imported certificates used with integrated services are free"
+    },
+    {
+      "service": "Application Load Balancer",
+      "usage": "About 1 hour",
+      "freeTier": true,
+      "cost": "About $0.03 per hour outside the free tier"
+    },
+    {
+      "service": "AWS Private CA (not created)",
+      "usage": "Not used in this lab",
+      "freeTier": false,
+      "cost": "From $50 (short-lived mode) to $400 per CA per month"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Which validation method lets ACM renew a public certificate with no human action?",
+      "answer": "DNS validation, as long as the CNAME record stays in place."
+    },
+    {
+      "question": "Internal microservices need certificates for private names like `orders.internal`. What do you use?",
+      "answer": "AWS Private CA to issue private certificates (managed in ACM); public CAs can't issue for private names."
+    },
+    {
+      "question": "Your CloudFront distribution can't find the certificate you created in eu-west-1. Why?",
+      "answer": "CloudFront only uses ACM certificates from us-east-1; request or import it there."
+    },
+    {
+      "question": "Who renews an imported certificate?",
+      "answer": "You: ACM doesn't renew imported certificates; re-import a new one before expiry (ACM sends expiration events to EventBridge)."
+    },
+    {
+      "question": "How do you make sure users always use HTTPS on an ALB?",
+      "answer": "Add an HTTP:80 listener whose default action redirects to HTTPS:443 (301), and serve the site only on the HTTPS listener."
+    }
+  ],
+  "extensions": [
+    "Create an EventBridge rule for `ACM Certificate Approaching Expiration` that emails you through SNS.",
+    "Attach a second certificate to the HTTPS listener and see SNI choose it by host name.",
+    "Put CloudFront in front of the ALB with an ACM certificate from us-east-1 and HTTPS to the origin."
+  ]
+}

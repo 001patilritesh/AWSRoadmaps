@@ -1,0 +1,289 @@
+{
+  "service": "waf",
+  "title": "AWS WAF — A web ACL with managed rules, a rate limit and an IP block in front of an API",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.05 if you clean up the same day (web ACL and rules are billed monthly, prorated)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A small online shop's API gets probed by scripts that try SQL injection and hammer the login endpoint. You'll put an AWS WAF web ACL in front of an API Gateway stage: AWS managed rules block common attacks, a rate-based rule slows down anyone calling `/login` too often, and an IP set lets you block an address. You'll attack your own API from the browser and read WAF's sampled requests.",
+    "learn": [
+      "Create a regional web ACL and associate it with an API Gateway stage",
+      "Use AWS managed rule groups and know what WCUs are",
+      "Write a rate-based rule with a scope-down statement",
+      "Block addresses with an IP set",
+      "Return custom responses and status codes",
+      "Read sampled requests and know where WAF can be attached"
+    ],
+    "services": [
+      { "name": "AWS WAF", "role": "The web ACL, managed rule group, rate-based rule and IP set" },
+      {
+        "name": "Amazon API Gateway",
+        "role": "A REST API with mock endpoints, protected by the web ACL"
+      },
+      { "name": "Amazon CloudWatch", "role": "WAF metrics per rule" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/waf/architecture.png",
+      "alt": "Your browser calls the API's prod stage; the web ACL evaluates the IP set rule, the managed core rule set and the rate-based rule on /login before allowing the request to the mock endpoints; attacks get 403 and bursts on /login get 429."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "Your browser\n(and the 'attacker')",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "waf",
+        "label": "lab-waf-acl\n(IP set, core rules, rate limit)",
+        "icon": "waf",
+        "diagramIcon": "aws.security.WAF",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "api",
+        "label": "lab-waf-api (prod)\n/ and /login (mock)",
+        "icon": "apigateway",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "metrics",
+        "label": "WAF metrics\n+ sampled requests",
+        "icon": "cloudwatch",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "waf", "label": "HTTPS request" },
+      { "from": "waf", "to": "api", "label": "Allowed" },
+      { "from": "waf", "to": "metrics", "label": "Per-rule counts", "kind": "logs" },
+      { "from": "waf", "to": "learner", "label": "403 attack / 429 too many", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to WAF, API Gateway and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Regional web ACLs live in the region of the resource they protect.",
+    "Your public IP address, which you can see by searching \"what is my IP\" in your browser (or on `https://checkip.amazonaws.com`).",
+    "Every resource in this lab is named `lab-waf` or starts with `lab-waf-`, so you can find and delete them all at the end.",
+    "Web ACLs ($5/month) and rules ($1/month each) are prorated by the hour. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "api",
+      "title": "Create a small API to protect",
+      "goal": "Create the REST API `lab-waf-api` with mock `GET /` and `GET /login`, deployed to stage `prod`.",
+      "why": "WAF protects CloudFront, ALB, API Gateway REST APIs, AppSync, Cognito user pools, App Runner and Verified Access. A mock API is the cheapest thing to protect: no servers and no Lambda.",
+      "steps": [
+        {
+          "text": "Open **API Gateway** → **Create API** → **REST API** → **Build**: **New API**, **API name** `lab-waf-api`, **Regional** → **Create API**."
+        },
+        {
+          "text": "With `/` selected, **Create method**: **GET**, **Integration type** `Mock` → **Create method**. Open **Integration response** → **Edit** → **Mapping templates** → **Add mapping template** `application/json` with this body → **Save**.",
+          "code": {
+            "language": "json",
+            "title": "GET / response",
+            "content": "{\n  \"shop\": \"open\"\n}"
+          }
+        },
+        {
+          "text": "Create resource `login` under `/`, then on `/login` create a **GET** method with **Mock** integration and this response template.",
+          "code": {
+            "language": "json",
+            "title": "GET /login response",
+            "content": "{\n  \"login\": \"page\"\n}"
+          }
+        },
+        {
+          "text": "Choose **Deploy API** → **New stage** `prod` → **Deploy**.",
+          "callout": {
+            "kind": "note",
+            "text": "**Invoke URL** — e.g. `https://abc123.execute-api.us-east-1.amazonaws.com/prod`."
+          }
+        }
+      ],
+      "verify": "Opening the **Invoke URL** shows `{\"shop\": \"open\"}` and `/login` shows `{\"login\": \"page\"}`."
+    },
+    {
+      "id": "web-acl",
+      "title": "Create the web ACL with managed rules",
+      "goal": "Create `lab-waf-acl` with the AWS managed core rule set, associated with the `prod` stage.",
+      "why": "A **web ACL** evaluates rules in **priority** order; the first rule with a terminating action (Allow, Block, CAPTCHA, Challenge) decides, otherwise the **default action** applies. **AWS managed rule groups** such as the Core rule set (OWASP-style XSS, path traversal, bad inputs) and SQL database rules are maintained by AWS. Each rule costs **WCUs** (web ACL capacity units); a web ACL has 1,500 included.",
+      "steps": [
+        {
+          "text": "Open **WAF & Shield** → **Web ACLs** → **Create web ACL**. Choose **Resource type** `Regional resources`, **Region** `US East (N. Virginia)`, **Name** `lab-waf-acl`, and **Add AWS resources** → **Amazon API Gateway** → `lab-waf-api - prod` → **Add**. **Next**.",
+          "callout": {
+            "kind": "tip",
+            "text": "If the console offers a guided setup with protection packs, choose the option to build the web ACL yourself; the rule names and actions below are what matters."
+          }
+        },
+        {
+          "text": "Choose **Add rules** → **Add managed rule groups** → **AWS managed rule groups**, turn on **Core rule set** and **SQL database** → **Add rules**. Keep **Default web ACL action** `Allow` → **Next**."
+        },
+        {
+          "text": "Keep the rule priorities, choose **Next**, keep the metrics settings, **Next**, and **Create web ACL**."
+        }
+      ],
+      "verify": "`lab-waf-acl` lists `AWS-AWSManagedRulesCommonRuleSet` and `AWS-AWSManagedRulesSQLiRuleSet` under **Rules** with about 900 WCUs used, and **Associated AWS resources** shows the API's `prod` stage."
+    },
+    {
+      "id": "attack",
+      "title": "Attack your own API",
+      "goal": "Send a cross-site scripting and a SQL injection attempt and find them in sampled requests.",
+      "why": "Managed rules inspect the URI, query string, headers and body. Blocked requests get `403 Forbidden` from WAF before they reach the API. **Sampled requests** show recent matches per rule, and full **logging** (to CloudWatch Logs, S3 or Firehose) records every request.",
+      "steps": [
+        { "text": "Open the **Invoke URL** with `?q=<script>alert(1)</script>` appended." },
+        {
+          "text": "Open the **Invoke URL** with `?id=1%27%20OR%20%271%27=%271` appended (that's `id=1' OR '1'='1`)."
+        },
+        { "text": "Open the plain **Invoke URL** again." },
+        {
+          "text": "In `lab-waf-acl` → **Overview** (or **Traffic overview**) → **Sampled requests**, select each managed rule group and look at the blocked requests."
+        }
+      ],
+      "verify": "Both attacks return `{\"message\": \"Forbidden\"}` (403); the plain URL still works. Sampled requests list the blocked URIs with rules such as `CrossSiteScripting_QUERYARGUMENTS` and `SQLi_QUERYARGUMENTS` and **Action** `BLOCK`."
+    },
+    {
+      "id": "rate-limit",
+      "title": "Rate-limit the login endpoint",
+      "goal": "Add a rate-based rule that blocks an IP sending more than 10 requests per minute to `/login`, with a 429 response.",
+      "why": "A **rate-based rule** counts requests per key (by default the client IP) over an evaluation window (1 to 10 minutes) and applies its action while the rate is above the limit (minimum 10). A **scope-down statement** counts only matching requests, here `/login`, so normal browsing isn't throttled. Blocking can take up to a minute to start.",
+      "steps": [
+        {
+          "text": "In `lab-waf-acl` → **Rules** → **Add rules** → **Add my own rules and rule groups** → **Rule builder**."
+        },
+        {
+          "text": "Enter these values and choose **Add rule**, then keep it first in priority and **Save**.",
+          "fields": [
+            { "field": "Name", "value": "lab-waf-login-rate" },
+            { "field": "Type", "value": "Rate-based rule" },
+            { "field": "Rate limit", "value": "10" },
+            { "field": "Evaluation window", "value": "1 minute (60 seconds)" },
+            { "field": "Request aggregation", "value": "Source IP address" },
+            {
+              "field": "Scope of inspection",
+              "value": "Only consider requests that match the criteria in a rule statement"
+            },
+            { "field": "Inspect", "value": "URI path — Match type: Ends with string — /login" },
+            { "field": "Action", "value": "Block, custom response code 429" }
+          ]
+        },
+        {
+          "text": "Wait a minute. Open `…/prod/login` and reload it quickly about 20 times, then keep reloading for up to a minute."
+        },
+        { "text": "Open the plain **Invoke URL** (`/`) while `/login` is blocked." }
+      ],
+      "verify": "After the limit is crossed (it can take 30–60 seconds), `/login` returns status `429` while `/` still works. A minute or two after you stop, `/login` works again. Sampled requests show `lab-waf-login-rate` with **Action** `BLOCK`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: block yourself",
+      "goal": "Put your own IP in an IP set, block it, see every request fail, and undo it.",
+      "why": "**IP sets** hold up to 10,000 addresses or CIDR ranges, used in allow or block rules (for example partner allow-lists or abuse block-lists). A mistaken block of your own office is a classic outage, which is why new rules are often deployed with the **Count** action first to see what they would match.",
+      "steps": [
+        {
+          "text": "Open **WAF & Shield** → **IP sets** → **Create IP set**: **Name** `lab-waf-blocked`, **Region** `US East (N. Virginia)`, **IP version** `IPv4`, **IP addresses** your public IP followed by `/32` → **Create IP set**."
+        },
+        {
+          "text": "In `lab-waf-acl` → **Rules** → **Add rules** → **Add my own rules** → **IP set**: **Name** `lab-waf-block-list`, **IP set** `lab-waf-blocked`, **Action** `Block` → **Add rule**, move it to priority 0 → **Save**."
+        },
+        { "text": "Wait a minute and open the plain **Invoke URL**." },
+        {
+          "text": "Edit `lab-waf-block-list` and change its action to **Count** → **Save**. Reload the URL, then check sampled requests for that rule."
+        }
+      ],
+      "verify": "With **Block**, every URL returns 403, even `/`. With **Count**, requests work again and sampled requests still show your IP matched by `lab-waf-block-list` with action `COUNT`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The API stage isn't offered when associating resources.",
+      "cause": "The web ACL is global (CloudFront) or in another region, or the API isn't deployed.",
+      "fix": "Create the web ACL as **Regional resources** in US East (N. Virginia) and deploy the API to `prod` first."
+    },
+    {
+      "symptom": "Attacks aren't blocked.",
+      "cause": "The managed rule groups were added with action override **Count**, or the web ACL isn't associated yet.",
+      "fix": "Edit the rule groups so their rules use their own actions (no override to Count), and check **Associated AWS resources**."
+    },
+    {
+      "symptom": "`/login` is never rate-limited.",
+      "cause": "Fewer than 10 requests in the window, or the scope-down doesn't match the path (it includes `/prod/login`).",
+      "fix": "Use **Ends with string** `/login` (not **Exactly matches**), reload more often, and wait up to a minute."
+    },
+    {
+      "symptom": "The IP block doesn't apply.",
+      "cause": "The IP set has a different address (for example your IPv6 address is used) or is missing `/32`.",
+      "fix": "Check `https://checkip.amazonaws.com`; add the address as `x.x.x.x/32`, or create an IPv6 IP set too."
+    },
+    {
+      "symptom": "Mock endpoints return `500 Internal server error`.",
+      "cause": "The mock integration request template was removed (it must return `{\"statusCode\": 200}`).",
+      "fix": "Open **Integration request** → mapping templates and keep the default `application/json` template `{\"statusCode\": 200}`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**WAF & Shield** → **Web ACLs** → `lab-waf-acl` → **Associated AWS resources**: select the API stage → **Disassociate**. Then go back to **Web ACLs**, select `lab-waf-acl` → **Delete** and confirm."
+    },
+    { "text": "**IP sets**: delete `lab-waf-blocked` (after the web ACL is gone)." },
+    { "text": "**API Gateway**: delete `lab-waf-api`." },
+    {
+      "text": "Search for `lab-waf` in WAF (web ACLs, IP sets) and API Gateway to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS WAF web ACL",
+      "usage": "1 web ACL for a few hours",
+      "freeTier": false,
+      "cost": "About $0.01 ($5 per month, prorated hourly)"
+    },
+    {
+      "service": "AWS WAF rules and rule groups",
+      "usage": "4 rules/groups for a few hours",
+      "freeTier": false,
+      "cost": "About $0.01 ($1 per rule per month, prorated)"
+    },
+    {
+      "service": "AWS WAF requests",
+      "usage": "A few hundred requests",
+      "freeTier": false,
+      "cost": "Under $0.01 ($0.60 per million)"
+    },
+    {
+      "service": "API Gateway REST API",
+      "usage": "A few hundred requests",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Bots try thousands of passwords per minute against `/login`. Which WAF rule type limits them without affecting other pages?",
+      "answer": "A rate-based rule keyed on IP with a scope-down statement matching the `/login` path."
+    },
+    {
+      "question": "Which AWS resources can a regional web ACL protect, and where do you attach WAF for CloudFront?",
+      "answer": "ALB, API Gateway REST APIs, AppSync, Cognito user pools, App Runner and Verified Access in that region; CloudFront uses a global web ACL created in us-east-1."
+    },
+    {
+      "question": "You want to test a new block rule without breaking production traffic. What do you do?",
+      "answer": "Deploy it with the Count action, check sampled requests, metrics or logs, then switch to Block."
+    },
+    {
+      "question": "WAF or Shield for a large layer-3/4 DDoS attack?",
+      "answer": "AWS Shield (Standard is automatic; Advanced adds response team and cost protection); WAF handles layer-7 HTTP rules."
+    },
+    {
+      "question": "What does the default action of a web ACL do?",
+      "answer": "It applies to requests that no rule matched with a terminating action: usually Allow, or Block for allow-list designs."
+    }
+  ],
+  "extensions": [
+    "Turn on **logging** for `lab-waf-acl` to a CloudWatch log group named `aws-waf-logs-lab-waf` and query blocked requests with Logs Insights.",
+    "Add a **geo match** rule that blocks one country, using a test with **Count** first.",
+    "Add the **Known bad inputs** managed rule group and compare its WCU cost with the Core rule set."
+  ]
+}

@@ -1,0 +1,311 @@
+{
+  "service": "sam",
+  "title": "AWS SAM — Build, test locally and deploy a serverless menu API",
+  "level": "intermediate",
+  "durationMinutes": 70,
+  "estimatedCost": "Under $0.01 if you clean up the same day (HTTP API, Lambda and DynamoDB in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A coffee shop wants a tiny API: `GET /menu` and `POST /orders` that saves to a table. You'll describe it in a short SAM template, build it, run the function locally in a container with test events before anything reaches AWS, deploy it with `sam deploy --guided`, call it in the cloud, and share a test event with your team. Then a broken handler is caught locally, before deployment.",
+    "learn": [
+      "Write a SAM template: Transform, Globals, Function, HttpApi events, SimpleTable, policy templates",
+      "Build with `sam build` (in a container) and validate the template",
+      "Test locally with `sam local invoke` and event files",
+      "Deploy with `sam deploy --guided` and reuse `samconfig.toml`",
+      "Invoke, read logs and share test events in the cloud",
+      "Know what SAM expands into CloudFormation"
+    ],
+    "services": [
+      {
+        "name": "AWS SAM CLI and transform",
+        "role": "Builds, tests locally and deploys the template"
+      },
+      { "name": "AWS CloudFormation", "role": "The `lab-sam-menu` stack SAM deploys" },
+      {
+        "name": "AWS Lambda and Amazon API Gateway (HTTP API)",
+        "role": "The function and its two routes"
+      },
+      { "name": "Amazon DynamoDB", "role": "The orders table" },
+      { "name": "AWS CloudShell", "role": "Runs the SAM CLI and Docker" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/sam/architecture.png",
+      "alt": "In CloudShell, sam build and sam local invoke run the function in a local container with event files; sam deploy creates the lab-sam-menu stack with an HTTP API, the function and a DynamoDB table; a wrong handler fails in the local test before deployment."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(CloudShell)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "local",
+        "label": "sam build / local invoke\n(Docker container)",
+        "icon": "sam",
+        "diagramIcon": "aws.devtools.Cloudshell",
+        "group": ["AWS Cloud — us-east-1", "CloudShell"]
+      },
+      {
+        "id": "stack",
+        "label": "lab-sam-menu stack",
+        "icon": "cloudformation",
+        "diagramIcon": "aws.management.CloudformationStack",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "api",
+        "label": "HTTP API\nGET /menu, POST /orders",
+        "icon": "apigateway",
+        "group": ["AWS Cloud — us-east-1", "Deployed app"]
+      },
+      {
+        "id": "fn",
+        "label": "MenuFunction",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1", "Deployed app"]
+      },
+      {
+        "id": "table",
+        "label": "OrdersTable",
+        "icon": "dynamodb",
+        "group": ["AWS Cloud — us-east-1", "Deployed app"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "local", "label": "Build + test with events" },
+      { "from": "local", "to": "stack", "label": "sam deploy" },
+      { "from": "api", "to": "fn", "label": "Invoke" },
+      { "from": "fn", "to": "table", "label": "PutItem" },
+      { "from": "local", "to": "learner", "label": "Bad handler caught locally", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to CloudFormation, Lambda, API Gateway, DynamoDB, S3 and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "SAM is a command-line tool, so you'll type commands, but only in **AWS CloudShell**, where the SAM CLI and Docker are already installed.",
+    "Every resource in this lab is named `lab-sam` or starts with `lab-sam-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "project",
+      "title": "Write the SAM project",
+      "goal": "Create `template.yaml`, the function code and two event files in `~/lab-sam`.",
+      "why": "`Transform: AWS::Serverless-2016-10-31` tells CloudFormation to expand SAM's short resource types. One `AWS::Serverless::Function` with `Events` becomes a function, a role, an API with routes and permissions; `Globals` share settings; **policy templates** such as `DynamoDBCrudPolicy` write least-privilege IAM for you.",
+      "steps": [
+        {
+          "text": "Open **CloudShell** and check the tools: `sam --version` and `docker --version`."
+        },
+        {
+          "text": "Create the template.",
+          "code": {
+            "language": "bash",
+            "title": "template.yaml",
+            "content": "mkdir -p ~/lab-sam/src ~/lab-sam/events && cd ~/lab-sam\ncat > template.yaml <<'EOF'\nAWSTemplateFormatVersion: \"2010-09-09\"\nTransform: AWS::Serverless-2016-10-31\nDescription: lab-sam coffee shop API\n\nGlobals:\n  Function:\n    Runtime: python3.13\n    Architectures: [x86_64]\n    Timeout: 5\n\nResources:\n  OrdersTable:\n    Type: AWS::Serverless::SimpleTable\n\n  MenuFunction:\n    Type: AWS::Serverless::Function\n    Properties:\n      CodeUri: src/\n      Handler: app.handler\n      Environment:\n        Variables:\n          TABLE: !Ref OrdersTable\n      Policies:\n        - DynamoDBCrudPolicy:\n            TableName: !Ref OrdersTable\n      Events:\n        Menu:\n          Type: HttpApi\n          Properties: { Path: /menu, Method: get }\n        Order:\n          Type: HttpApi\n          Properties: { Path: /orders, Method: post }\n\nOutputs:\n  ApiUrl:\n    Value: !Sub \"https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com\"\nEOF"
+          }
+        },
+        {
+          "text": "Create the function code.",
+          "code": {
+            "language": "bash",
+            "title": "src/app.py",
+            "content": "cat > ~/lab-sam/src/app.py <<'EOF'\nimport json\nimport os\nimport uuid\n\nimport boto3\n\nMENU = [{\"item\": \"espresso\", \"cents\": 250}, {\"item\": \"croissant\", \"cents\": 320}]\n\n\ndef handler(event, context):\n    route = event.get(\"routeKey\", \"\")\n    if route == \"GET /menu\":\n        return {\"statusCode\": 200, \"body\": json.dumps(MENU)}\n    if route == \"POST /orders\":\n        order = json.loads(event.get(\"body\") or \"{}\")\n        order[\"id\"] = uuid.uuid4().hex[:8]\n        boto3.resource(\"dynamodb\").Table(os.environ[\"TABLE\"]).put_item(Item=order)\n        return {\"statusCode\": 201, \"body\": json.dumps(order)}\n    return {\"statusCode\": 404, \"body\": json.dumps({\"message\": \"Not found\"})}\nEOF"
+          }
+        },
+        {
+          "text": "Create the test events: one for the menu, one for an order.",
+          "code": {
+            "language": "bash",
+            "title": "events/",
+            "content": "cat > ~/lab-sam/events/menu.json <<'EOF'\n{\"routeKey\": \"GET /menu\", \"rawPath\": \"/menu\", \"requestContext\": {\"http\": {\"method\": \"GET\"}}}\nEOF\ncat > ~/lab-sam/events/order.json <<'EOF'\n{\"routeKey\": \"POST /orders\", \"rawPath\": \"/orders\", \"body\": \"{\\\"item\\\": \\\"espresso\\\", \\\"qty\\\": 2}\"}\nEOF\nsam validate --lint"
+          }
+        }
+      ],
+      "verify": "`sam validate --lint` reports `template.yaml is a valid SAM Template`, and `ls -R ~/lab-sam` shows `template.yaml`, `src/app.py` and `events/menu.json`, `events/order.json`."
+    },
+    {
+      "id": "local",
+      "title": "Build and test locally",
+      "goal": "Build in a container and run the function locally with the menu event.",
+      "why": "`sam build` prepares each function's code and dependencies into `.aws-sam/build`; `--use-container` builds inside a Lambda-like image, so the Python version on your machine doesn't matter. `sam local invoke` runs the function in a Docker container that mimics Lambda, with your event file, so you catch errors before deploying. `sam local generate-event` creates sample events for many services.",
+      "steps": [
+        {
+          "text": "Build and invoke.",
+          "code": {
+            "language": "bash",
+            "title": "Build and invoke",
+            "content": "cd ~/lab-sam\nsam build --use-container\nsam local invoke MenuFunction -e events/menu.json"
+          },
+          "callout": {
+            "kind": "tip",
+            "text": "The first run downloads the Lambda build and runtime images (a few minutes). Answer `y` if SAM asks to collect telemetry or not, as you prefer."
+          }
+        },
+        {
+          "text": "Look at a generated sample event for an HTTP API, to compare with yours.",
+          "code": {
+            "language": "bash",
+            "title": "Sample event",
+            "content": "sam local generate-event apigateway http-api-proxy | head -20"
+          }
+        }
+      ],
+      "verify": "The build ends with `Build Succeeded`, and `sam local invoke` prints a `REPORT` line and `{\"statusCode\": 200, \"body\": \"[{\\\"item\\\": \\\"espresso\\\", …}]\"}`."
+    },
+    {
+      "id": "deploy",
+      "title": "Deploy with sam deploy --guided",
+      "goal": "Deploy the stack `lab-sam-menu`, call both routes, and look at what SAM generated.",
+      "why": "`sam deploy` packages the code to an S3 bucket (SAM manages one per region), creates a CloudFormation **change set** and executes it. `--guided` asks for settings once and saves them in `samconfig.toml`, so later deploys are just `sam deploy`.",
+      "steps": [
+        {
+          "text": "Run `sam deploy --guided` in `~/lab-sam` and answer: **Stack Name** `lab-sam-menu`, **AWS Region** `us-east-1`, **Confirm changes before deploy** `y`, **Allow SAM CLI IAM role creation** `y`, **Disable rollback** `n`, **MenuFunction has no authentication. Is this okay?** `y` (twice), **Save arguments to configuration file** `y` (defaults for the rest). When the change set is shown, answer `y`."
+        },
+        {
+          "text": "Call the API with the `ApiUrl` from the outputs.",
+          "code": {
+            "language": "bash",
+            "title": "Call the API",
+            "content": "API=$(aws cloudformation describe-stacks --stack-name lab-sam-menu --query \"Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue\" --output text)\ncurl -s $API/menu; echo\ncurl -s -X POST $API/orders -d '{\"item\": \"croissant\", \"qty\": 1}'; echo"
+          }
+        },
+        {
+          "text": "Open **CloudFormation** → `lab-sam-menu` → **Resources** and **Template** (choose **View processed template**) to see what the short template became."
+        }
+      ],
+      "verify": "`/menu` returns the two items and `/orders` returns the order with an `id`. The stack's **Resources** list about 7 resources (function, role, HTTP API, stage, permissions, table) from 2 SAM resources; the table has the order."
+    },
+    {
+      "id": "remote",
+      "title": "Invoke remotely, read logs and share a test event",
+      "goal": "Run the deployed function with an event file, tail its logs and save a shareable test event.",
+      "why": "`sam remote invoke` runs the deployed function with an event file, and `sam logs` reads CloudWatch Logs by logical ID. **Shareable test events** are stored in the account (in the EventBridge schema registry) and appear in the Lambda console's **Test** tab for everyone with access, so the team tests with the same payloads.",
+      "steps": [
+        {
+          "text": "Run these commands.",
+          "code": {
+            "language": "bash",
+            "title": "Remote",
+            "content": "cd ~/lab-sam\nsam remote invoke MenuFunction --stack-name lab-sam-menu --event-file events/order.json\nsam logs -n MenuFunction --stack-name lab-sam-menu\nsam remote test-event put MenuFunction --stack-name lab-sam-menu --name espresso-order --file events/order.json"
+          }
+        },
+        {
+          "text": "Open **Lambda** → the `lab-sam-menu-MenuFunction-…` function → **Test** tab → **Event name** list: choose `espresso-order` and **Test**."
+        }
+      ],
+      "verify": "`sam remote invoke` returns `statusCode` 201 with a new order; `sam logs` shows the invocations' `START`/`REPORT` lines; the Lambda console lists `espresso-order` under **Shareable saved events**, and testing it creates another order."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a wrong handler, caught locally",
+      "goal": "Point the template at a function that doesn't exist and see the local test fail before deploying.",
+      "why": "A typo in the handler deploys fine (CloudFormation doesn't run your code) and then fails on every request. Running `sam local invoke` with real events in the build step of your workflow (or in CI) catches it first.",
+      "steps": [
+        {
+          "text": "Introduce the typo, rebuild and invoke locally.",
+          "code": {
+            "language": "bash",
+            "title": "Typo",
+            "content": "cd ~/lab-sam\nsed -i 's/Handler: app.handler/Handler: app.handle/' template.yaml\nsam build --use-container && sam local invoke MenuFunction -e events/menu.json"
+          }
+        },
+        {
+          "text": "Fix it and confirm the local test passes again (no deploy needed).",
+          "code": {
+            "language": "bash",
+            "title": "Fix",
+            "content": "sed -i 's/Handler: app.handle$/Handler: app.handler/' template.yaml\nsam build --use-container && sam local invoke MenuFunction -e events/menu.json"
+          }
+        }
+      ],
+      "verify": "With the typo, the local invoke returns `\"errorType\": \"Runtime.HandlerNotFound\"` with `Handler 'handle' missing on module 'app'`; after the fix it returns the menu again. The deployed API kept working throughout."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "`sam build` fails with `Binary validation failed for python`.",
+      "cause": "Building without a container needs the same Python version as the runtime installed locally.",
+      "fix": "Use `sam build --use-container`."
+    },
+    {
+      "symptom": "`Error: Running AWS SAM projects locally requires Docker` or `no space left on device`.",
+      "cause": "Docker isn't running in CloudShell, or images filled its disk.",
+      "fix": "Restart CloudShell (**Actions** → **Restart**); run `docker system prune -af` to free space."
+    },
+    {
+      "symptom": "`sam deploy` fails with `Requires capabilities : [CAPABILITY_IAM]`.",
+      "cause": "IAM role creation wasn't allowed.",
+      "fix": "Run `sam deploy --guided` again and answer `y` to **Allow SAM CLI IAM role creation**."
+    },
+    {
+      "symptom": "`curl` returns `{\"message\":\"Not Found\"}`.",
+      "cause": "The path is missing or wrong: the HTTP API URL has no stage name and routes are case-sensitive.",
+      "fix": "Call `$API/menu` and `$API/orders` exactly."
+    },
+    {
+      "symptom": "`POST /orders` returns `Internal Server Error`.",
+      "cause": "The body isn't JSON, or contains floats (DynamoDB needs Decimal for numbers with decimals).",
+      "fix": "Send `{\"item\": \"croissant\", \"qty\": 1}` with whole numbers, and check `sam logs`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "In CloudShell, delete the stack and its artifacts.",
+      "code": {
+        "language": "bash",
+        "title": "Delete",
+        "content": "cd ~/lab-sam\nsam remote test-event delete MenuFunction --stack-name lab-sam-menu --name espresso-order\nsam delete --stack-name lab-sam-menu\ncd ~ && rm -rf ~/lab-sam\ndocker system prune -af"
+      }
+    },
+    {
+      "text": "SAM keeps a stack `aws-sam-cli-managed-default` with an artifacts bucket for future deploys. If you don't use SAM otherwise, empty that bucket in S3 and delete the stack in CloudFormation."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete `/aws/lambda/lab-sam-menu-MenuFunction-…`. Search for `lab-sam` in CloudFormation, Lambda and DynamoDB to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS Lambda, API Gateway HTTP API",
+      "usage": "A few dozen requests",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    },
+    {
+      "service": "Amazon DynamoDB (SimpleTable, provisioned 5/5)",
+      "usage": "1 table for about an hour",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free 25 RCU/WCU"
+    },
+    {
+      "service": "Amazon S3 (SAM artifacts)",
+      "usage": "A few KB",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "What line turns a CloudFormation template into a SAM template?",
+      "answer": "`Transform: AWS::Serverless-2016-10-31`."
+    },
+    {
+      "question": "How do you test a function with a sample S3 event before deploying?",
+      "answer": "`sam local generate-event s3 put > event.json`, then `sam local invoke FunctionName -e event.json`."
+    },
+    {
+      "question": "Which SAM feature gives a function least-privilege access to one table without writing IAM JSON?",
+      "answer": "A policy template such as `DynamoDBCrudPolicy` or `DynamoDBReadPolicy` with the table name."
+    },
+    {
+      "question": "What does `sam deploy` do under the hood?",
+      "answer": "Uploads the built code to S3, transforms the template, creates a CloudFormation change set and executes it."
+    },
+    {
+      "question": "How do you shift traffic gradually to a new function version with SAM?",
+      "answer": "Set `AutoPublishAlias` and a `DeploymentPreference` (e.g. `Canary10Percent5Minutes`, alarms, hooks), which uses CodeDeploy."
+    }
+  ],
+  "extensions": [
+    "Run `sam local start-api` and call `http://127.0.0.1:3000/menu` from a second CloudShell tab.",
+    "Add `AutoPublishAlias: live` and `DeploymentPreference: { Type: Canary10Percent5Minutes }` and deploy again (see the CodeDeploy lab).",
+    "Use `sam sync --watch --stack-name lab-sam-menu` and edit `app.py` to see code-only updates in seconds."
+  ]
+}

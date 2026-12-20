@@ -1,0 +1,247 @@
+{
+  "service": "codeartifact",
+  "title": "AWS CodeArtifact — A team Python repository with a PyPI upstream and a private package",
+  "level": "intermediate",
+  "durationMinutes": 50,
+  "estimatedCost": "Under $0.01 (a few MB of packages and requests, inside the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A restaurant software team wants every Python dependency to come from one place they control: public packages fetched once from PyPI and kept, plus their own internal library. You'll create a CodeArtifact domain with a team repository whose upstream is a PyPI store, point pip at it, install a public package through it, publish a private package with twine and install it, then see a republished version refused.",
+    "learn": [
+      "Know domains, repositories, upstreams and external connections",
+      "Create a repository with a public upstream (PyPI)",
+      "Log pip and twine in with `aws codeartifact login` (12-hour tokens)",
+      "Install public packages through the repository and see them retained",
+      "Publish and install a private package",
+      "Know package origin controls and cross-account sharing"
+    ],
+    "services": [
+      {
+        "name": "AWS CodeArtifact",
+        "role": "The `lab-codeartifact` domain, `lab-team` and `pypi-store` repositories"
+      },
+      { "name": "AWS CloudShell", "role": "Runs pip, build and twine" },
+      { "name": "PyPI (public)", "role": "External connection for public packages" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/codeartifact/architecture.png",
+      "alt": "pip in CloudShell installs from the lab-team repository, which fetches missing public packages through its upstream pypi-store from PyPI and keeps them; twine publishes the private recipes package to lab-team; publishing the same version again is refused."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(pip, twine in CloudShell)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "team",
+        "label": "lab-team\n(private packages)",
+        "icon": "codeartifact",
+        "diagramIcon": "aws.devtools.Codeartifact",
+        "group": ["AWS Cloud — us-east-1", "Domain lab-codeartifact"]
+      },
+      {
+        "id": "store",
+        "label": "pypi-store\n(external connection)",
+        "icon": "codeartifact",
+        "diagramIcon": "aws.devtools.Codeartifact",
+        "group": ["AWS Cloud — us-east-1", "Domain lab-codeartifact"]
+      },
+      { "id": "pypi", "label": "pypi.org", "diagramIcon": "aws.general.InternetAlt1" }
+    ],
+    "flow": [
+      { "from": "learner", "to": "team", "label": "pip install / twine upload" },
+      { "from": "team", "to": "store", "label": "Upstream" },
+      { "from": "store", "to": "pypi", "label": "Fetch and keep" },
+      {
+        "from": "team",
+        "to": "learner",
+        "label": "Same version again: 409 Conflict",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to CodeArtifact and STS).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "Package managers are command-line tools, so you'll type commands, but only in **AWS CloudShell** inside the console.",
+    "Every resource in this lab is named `lab-codeartifact`, `lab-team` or `pypi-store`, or starts with `lab-codeartifact-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "repository",
+      "title": "Create the domain and repositories",
+      "goal": "Create `lab-team` with a public upstream `pypi-store` in a new domain `lab-codeartifact`.",
+      "why": "A **domain** groups repositories and stores each package asset once, even if many repositories contain it; permissions and encryption are set at domain level. A **repository** can have **upstream** repositories: when a package is missing, CodeArtifact looks upstream, and a repository with an **external connection** fetches from a public registry (PyPI, npm, Maven Central, NuGet…). Fetched versions are retained, so builds keep working if the public package disappears.",
+      "steps": [
+        { "text": "Open **CodeArtifact** → **Repositories** → **Create repository**." },
+        {
+          "text": "Enter **Repository name** `lab-team`, **Description** `Restaurant team packages`, and under **Public upstream repositories** select **pypi-store**. Choose **Next**."
+        },
+        {
+          "text": "Choose **This AWS account**, **Domain name** `lab-codeartifact` (a new domain), **Next**, review the flow `lab-team` → `pypi-store` → PyPI, and **Create repository**."
+        }
+      ],
+      "verify": "**Repositories** lists `lab-team` and `pypi-store` in domain `lab-codeartifact`; `lab-team`'s **Upstream repositories** shows `pypi-store`, and `pypi-store` shows the external connection `public:pypi`."
+    },
+    {
+      "id": "pip",
+      "title": "Install a public package through the repository",
+      "goal": "Log pip in to `lab-team` and install `requests`.",
+      "why": "`aws codeartifact login --tool pip` gets an authorization token (valid 12 hours by default) and writes pip's `index-url` to point at the repository. Access is controlled by IAM (`codeartifact:GetAuthorizationToken`, `ReadFromRepository`, `sts:GetServiceBearerToken`) and optional domain and repository policies.",
+      "steps": [
+        { "text": "Open **CloudShell**." },
+        {
+          "text": "Log in and install.",
+          "code": {
+            "language": "bash",
+            "title": "pip through CodeArtifact",
+            "content": "aws codeartifact login --tool pip --domain lab-codeartifact --repository lab-team\npip3 config list\npip3 install --user --no-cache-dir requests==2.32.3"
+          }
+        },
+        {
+          "text": "In the console, open `lab-team` and then `pypi-store` and look at their **Packages**."
+        }
+      ],
+      "verify": "`login` prints `Successfully configured pip to use AWS CodeArtifact repository …`; `pip3 config list` shows an `index-url` pointing at `lab-codeartifact-<account ID>.d.codeartifact.us-east-1.amazonaws.com/pypi/lab-team/simple/`; pip downloads from that URL. Both repositories now list `requests`, `urllib3`, `idna`, `certifi` and `charset-normalizer` with origin type `External`."
+    },
+    {
+      "id": "publish",
+      "title": "Publish a private package",
+      "goal": "Build `lab-codeartifact-recipes` 0.1.0 and publish it to `lab-team` with twine, then install it.",
+      "why": "Internal libraries live next to public dependencies in the same repository, so one `index-url` serves everything. `aws codeartifact login --tool twine` writes the upload settings to `~/.pypirc`. Published versions are immutable: you fix a bug by publishing 0.1.1.",
+      "steps": [
+        {
+          "text": "Create the package and its build tools (installed through CodeArtifact too).",
+          "code": {
+            "language": "bash",
+            "title": "Package",
+            "content": "mkdir -p ~/lab-codeartifact/lab_codeartifact_recipes && cd ~/lab-codeartifact\ncat > pyproject.toml <<'EOF'\n[build-system]\nrequires = [\"setuptools>=61\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"lab-codeartifact-recipes\"\nversion = \"0.1.0\"\ndescription = \"House recipes shared by the restaurant team\"\nEOF\ncat > lab_codeartifact_recipes/__init__.py <<'EOF'\ndef tiramisu_servings(eggs):\n    \"\"\"Four servings per three eggs.\"\"\"\n    return eggs * 4 // 3\nEOF\npip3 install --user --no-cache-dir build twine\npython3 -m build"
+          }
+        },
+        {
+          "text": "Log twine in and upload, then install the package and use it.",
+          "code": {
+            "language": "bash",
+            "title": "Publish and install",
+            "content": "cd ~/lab-codeartifact\naws codeartifact login --tool twine --domain lab-codeartifact --repository lab-team\npython3 -m twine upload --repository codeartifact dist/*\npip3 install --user --no-cache-dir lab-codeartifact-recipes==0.1.0\npython3 -c \"from lab_codeartifact_recipes import tiramisu_servings; print(tiramisu_servings(6))\""
+          }
+        }
+      ],
+      "verify": "`python3 -m build` writes `dist/lab_codeartifact_recipes-0.1.0.tar.gz` and a `.whl`; twine uploads both to the `lab-team` repository; the last command prints `8`. In the console, `lab-team` lists `lab-codeartifact-recipes` with origin type `Internal` (it isn't in `pypi-store`)."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: republish the same version",
+      "goal": "Upload version 0.1.0 again and see it refused, then publish 0.1.1.",
+      "why": "Immutable versions mean everyone who pinned `0.1.0` gets the same bits forever. **Package origin controls** go further: they can block a package name from being fetched upstream, which stops dependency-confusion attacks where someone publishes your internal name on PyPI.",
+      "steps": [
+        {
+          "text": "Try to upload the same files again.",
+          "code": {
+            "language": "bash",
+            "title": "Republish",
+            "content": "cd ~/lab-codeartifact\npython3 -m twine upload --repository codeartifact dist/*"
+          }
+        },
+        {
+          "text": "Bump the version and publish properly.",
+          "code": {
+            "language": "bash",
+            "title": "0.1.1",
+            "content": "sed -i 's/version = \"0.1.0\"/version = \"0.1.1\"/' pyproject.toml\nrm -rf dist && python3 -m build\npython3 -m twine upload --repository codeartifact dist/*"
+          }
+        },
+        {
+          "text": "In the console, open `lab-team` → `lab-codeartifact-recipes` → **Origin controls** and look at the settings: **Publish** `ALLOW`, **Upstream** `BLOCK` (set automatically because the package was published here first)."
+        }
+      ],
+      "verify": "The second upload of 0.1.0 fails with `409 Conflict` (`… already exists`). Version 0.1.1 uploads, and the package now lists versions `0.1.0` and `0.1.1`. Origin controls show upstream blocked for this internal name."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "`pip install` fails with `401 Unauthorized` or `403`.",
+      "cause": "The 12-hour token expired, or you logged in to another repository or region.",
+      "fix": "Run `aws codeartifact login --tool pip --domain lab-codeartifact --repository lab-team` again."
+    },
+    {
+      "symptom": "`No matching distribution found for requests==2.32.3`.",
+      "cause": "The upstream isn't connected, so CodeArtifact can't reach PyPI.",
+      "fix": "Check `lab-team` has upstream `pypi-store` and `pypi-store` has the external connection `public:pypi`."
+    },
+    {
+      "symptom": "`twine upload` fails with `403 Forbidden`.",
+      "cause": "You uploaded to `pypi-store` (repositories with an external connection can't take publishes) or twine isn't logged in.",
+      "fix": "Log in with `--tool twine --repository lab-team` and use `--repository codeartifact`."
+    },
+    {
+      "symptom": "`python3 -m build` fails with `No module named build`.",
+      "cause": "The build tools aren't installed for this user.",
+      "fix": "Run `pip3 install --user build twine` after logging pip in."
+    },
+    {
+      "symptom": "Other pip installs in CloudShell fail after the lab.",
+      "cause": "pip still points at the deleted repository.",
+      "fix": "Run `pip3 config unset global.index-url` (part of **Cleanup**)."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "In CloudShell, point pip and twine back to PyPI and remove the files.",
+      "code": {
+        "language": "bash",
+        "title": "Reset tools",
+        "content": "pip3 config unset global.index-url\nrm -f ~/.pypirc\npip3 uninstall -y lab-codeartifact-recipes\nrm -rf ~/lab-codeartifact"
+      }
+    },
+    {
+      "text": "**CodeArtifact** → **Repositories**: delete `lab-team`, then `pypi-store` (type the names to confirm)."
+    },
+    { "text": "**CodeArtifact** → **Domains**: delete `lab-codeartifact`." },
+    { "text": "Search for `lab-codeartifact` in CodeArtifact to confirm nothing is left." }
+  ],
+  "cost": [
+    {
+      "service": "AWS CodeArtifact storage",
+      "usage": "A few MB of packages",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (2 GB a month), otherwise $0.05 per GB-month"
+    },
+    {
+      "service": "AWS CodeArtifact requests",
+      "usage": "A few hundred requests",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (100,000 a month)"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Builds must keep working even if a public package version is removed from npm or PyPI. What do you set up?",
+      "answer": "A CodeArtifact repository with an upstream that has an external connection; fetched versions are retained in your repositories."
+    },
+    {
+      "question": "How long is a CodeArtifact authorization token valid by default, and how do you get one for pip?",
+      "answer": "12 hours (configurable from 15 minutes to 12 hours); `aws codeartifact login --tool pip --domain … --repository …`."
+    },
+    {
+      "question": "Several teams' repositories share packages. Why does the domain help?",
+      "answer": "Assets are stored once per domain and repositories reference them; permissions and the encryption key are managed centrally."
+    },
+    {
+      "question": "Someone publishes a package with your internal name on PyPI. What CodeArtifact feature protects you?",
+      "answer": "Package origin controls: block upstream for internal package names (CodeArtifact sets this when a name is first published internally)."
+    },
+    {
+      "question": "How does CodeBuild use CodeArtifact?",
+      "answer": "Its role gets read permissions and the buildspec runs `aws codeartifact login --tool pip` (or npm) before installing dependencies."
+    }
+  ],
+  "extensions": [
+    "Add an npm upstream (`npm-store`) to `lab-team` and install a package with `npm` from CloudShell.",
+    "Write a domain policy that lets another AWS account read from `lab-team`.",
+    "Use CodeArtifact in a CodeBuild `install` phase (see the CodeBuild lab)."
+  ]
+}

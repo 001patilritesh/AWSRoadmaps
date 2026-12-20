@@ -1,0 +1,387 @@
+{
+  "service": "eks",
+  "title": "Amazon EKS — Kubernetes manifests on Fargate, with a rollout and rollback",
+  "level": "intermediate",
+  "durationMinutes": 90,
+  "estimatedCost": "About $0.40 if you clean up the same day (cluster $0.10/hour, NAT gateway, Fargate pods)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A ticketing team wants to run its web app on Kubernetes without managing nodes. You'll create an EKS cluster in a VPC with private subnets, add a Fargate profile so pods in one namespace run on Fargate, apply manifests for a ConfigMap, a Deployment and a Service with `kubectl`, roll out a new version and roll it back, and then see what happens to a pod in a namespace no Fargate profile covers.",
+    "learn": [
+      "Know what EKS manages: the control plane, add-ons and AWS integrations",
+      "Create a cluster and connect `kubectl` to it",
+      "Run pods on Fargate with a Fargate profile (namespace and labels)",
+      "Read and apply manifests: Namespace, ConfigMap, Deployment, Service",
+      "Roll out a change and undo it",
+      "Diagnose a Pending pod"
+    ],
+    "services": [
+      { "name": "Amazon EKS", "role": "The Kubernetes control plane and its Fargate profile" },
+      { "name": "AWS Fargate", "role": "Runs each pod on its own compute" },
+      {
+        "name": "Amazon VPC (CloudFormation)",
+        "role": "Public and private subnets and a NAT gateway for the cluster"
+      },
+      { "name": "AWS CloudShell", "role": "Runs `kubectl` against the cluster" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/eks/architecture.png",
+      "alt": "From CloudShell, kubectl talks to the EKS control plane, which schedules the tickets Deployment's pods onto Fargate in the private subnets through the lab-eks-fargate profile; the pods pull their image through the NAT gateway; a pod in the default namespace stays Pending because no profile matches."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(CloudShell + kubectl)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "eks",
+        "label": "lab-eks-cluster\n(control plane)",
+        "icon": "eks",
+        "diagramIcon": "aws.compute.EKS",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "profile",
+        "label": "lab-eks-fargate\n(namespace lab-eks-tickets)",
+        "icon": "eks",
+        "diagramIcon": "aws.compute.Fargate",
+        "group": ["AWS Cloud — us-east-1", "lab-eks-vpc", "Private subnets"]
+      },
+      {
+        "id": "pods",
+        "label": "tickets Deployment\n(2 pods)",
+        "icon": "eks",
+        "diagramIcon": "aws.compute.Fargate",
+        "group": ["AWS Cloud — us-east-1", "lab-eks-vpc", "Private subnets"]
+      },
+      {
+        "id": "nat",
+        "label": "NAT gateway",
+        "icon": "vpc",
+        "diagramIcon": "aws.network.NATGateway",
+        "group": ["AWS Cloud — us-east-1", "lab-eks-vpc"]
+      },
+      {
+        "id": "image",
+        "label": "ECR Public\nhttpd:2.4",
+        "icon": "ecr",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "eks", "label": "kubectl apply" },
+      { "from": "eks", "to": "profile", "label": "Match namespace" },
+      { "from": "profile", "to": "pods", "label": "Run on Fargate" },
+      { "from": "pods", "to": "nat", "label": "Pull image" },
+      { "from": "nat", "to": "image", "label": "Internet" },
+      { "from": "eks", "to": "learner", "label": "Pod in default ns: Pending", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to EKS, EC2/VPC, CloudFormation and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "Kubernetes is driven with `kubectl`, so you'll type commands, but only in **AWS CloudShell** inside the console.",
+    "Every resource in this lab is named `lab-eks` or starts with `lab-eks-`, so you can find and delete them all at the end.",
+    "This lab is not free: the EKS control plane costs $0.10 per hour, the NAT gateway about $0.045 per hour plus data, and each Fargate pod about $0.012 per hour. Do the **Cleanup** section the same day, including the CloudFormation stack."
+  ],
+  "tasks": [
+    {
+      "id": "vpc",
+      "title": "Create a VPC with private subnets",
+      "goal": "Create the stack `lab-eks-vpc` from AWS's EKS VPC template.",
+      "why": "Fargate pods run only in **private subnets**, and they need a route to pull images, here through a NAT gateway in a public subnet. AWS publishes a CloudFormation template with exactly that layout for EKS: two public and two private subnets across two AZs.",
+      "steps": [
+        {
+          "text": "Open **CloudFormation** → **Create stack** → **With new resources (standard)**."
+        },
+        {
+          "text": "Choose **Specify template** → **Amazon S3 URL**, paste this URL and choose **Next**.",
+          "code": {
+            "language": "text",
+            "title": "Template URL",
+            "content": "https://s3.us-west-2.amazonaws.com/amazon-eks/cloudformation/2020-10-29/amazon-eks-vpc-private-subnets.yaml"
+          }
+        },
+        {
+          "text": "Enter **Stack name** `lab-eks-vpc`, keep the default parameters, choose **Next**, **Next**, and **Submit**."
+        },
+        { "text": "Wait for **CREATE_COMPLETE** (about 3 minutes) and open the **Outputs** tab." }
+      ],
+      "verify": "The stack's **Outputs** show `VpcId`, `SubnetIds` (four subnets) and `SecurityGroups`; **Resources** include a NAT gateway and an internet gateway."
+    },
+    {
+      "id": "cluster",
+      "title": "Create the EKS cluster",
+      "goal": "Create `lab-eks-cluster` in the new VPC with a cluster IAM role and admin access for you.",
+      "why": "EKS runs and scales the Kubernetes **control plane** (API server, etcd) across AZs for you; you choose where workloads run: managed node groups, self-managed nodes, **Fargate**, or **EKS Auto Mode**. **Access entries** map IAM principals to Kubernetes permissions; the creator gets cluster admin by default.",
+      "steps": [
+        {
+          "text": "Open **Elastic Kubernetes Service** → **Clusters** → **Create cluster** and choose **Custom configuration**. Turn **EKS Auto Mode** off."
+        },
+        {
+          "text": "Enter these values.",
+          "fields": [
+            { "field": "Name", "value": "lab-eks-cluster" },
+            {
+              "field": "Cluster IAM role",
+              "value": "Create recommended role (then refresh and select it, e.g. AmazonEKSClusterRole)"
+            },
+            { "field": "Kubernetes version", "value": "The default" },
+            {
+              "field": "Cluster access — Bootstrap cluster administrator access",
+              "value": "Allow cluster administrator access"
+            },
+            { "field": "Cluster authentication mode", "value": "EKS API" },
+            { "field": "VPC", "value": "The VPC from lab-eks-vpc" },
+            { "field": "Subnets", "value": "All four subnets of that VPC" },
+            { "field": "Cluster endpoint access", "value": "Public and private" }
+          ]
+        },
+        {
+          "text": "Keep the default add-ons (CoreDNS, kube-proxy, Amazon VPC CNI and any others selected by default), choose **Next** through the pages and **Create**.",
+          "callout": {
+            "kind": "warning",
+            "text": "Creation takes 10–15 minutes, and billing ($0.10/hour) starts now."
+          }
+        }
+      ],
+      "verify": "`lab-eks-cluster` shows **Status** `Active` with your Kubernetes version and an **API server endpoint**; **Access** lists an access entry for your IAM identity with `AmazonEKSClusterAdminPolicy`."
+    },
+    {
+      "id": "fargate-profile",
+      "title": "Add a Fargate profile",
+      "goal": "Create `lab-eks-fargate` so pods in the namespace `lab-eks-tickets` run on Fargate.",
+      "why": "A **Fargate profile** has selectors (a namespace, optionally labels); any pod that matches is scheduled on Fargate, each on its own micro-VM sized from the pod's resource requests. Pods that match no profile need nodes. The **pod execution role** lets Fargate pull images and write logs.",
+      "steps": [
+        {
+          "text": "Open `lab-eks-cluster` → **Compute** → **Add Fargate profile**. Enter **Name** `lab-eks-fargate`; for **Pod execution role**, choose **Create recommended role** (it opens IAM to create `AmazonEKSFargatePodExecutionRole`), then refresh and select it."
+        },
+        {
+          "text": "Under **Subnets**, keep only the two **private** subnets (their names contain `Private`). Choose **Next**."
+        },
+        {
+          "text": "Add **Pod selector** **Namespace** `lab-eks-tickets`, choose **Next** and **Create**. Wait for **Status** `Active` (2–5 minutes)."
+        }
+      ],
+      "verify": "**Compute** → **Fargate profiles** lists `lab-eks-fargate` as `Active` with selector namespace `lab-eks-tickets` and two private subnets."
+    },
+    {
+      "id": "kubectl",
+      "title": "Connect kubectl from CloudShell",
+      "goal": "Install `kubectl` if needed, write the kubeconfig and talk to the cluster.",
+      "why": "`aws eks update-kubeconfig` writes a kubeconfig entry that fetches a short-lived token with your IAM identity for every `kubectl` call; the cluster's access entry decides what that identity may do.",
+      "steps": [
+        { "text": "Open **CloudShell**." },
+        {
+          "text": "Run these commands.",
+          "code": {
+            "language": "bash",
+            "title": "kubectl",
+            "content": "if ! command -v kubectl >/dev/null; then\n  mkdir -p ~/bin\n  curl -sLo ~/bin/kubectl \"https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl\"\n  chmod +x ~/bin/kubectl\nfi\naws eks update-kubeconfig --region us-east-1 --name lab-eks-cluster\nkubectl version\nkubectl get namespaces"
+          }
+        }
+      ],
+      "verify": "`update-kubeconfig` prints `Added new context arn:aws:eks:us-east-1:…:cluster/lab-eks-cluster`; `kubectl version` shows client and server versions; `kubectl get namespaces` lists `default`, `kube-system` and others."
+    },
+    {
+      "id": "manifests",
+      "title": "Apply the manifests",
+      "goal": "Create the namespace, a ConfigMap, a two-replica Deployment and a ClusterIP Service, and reach the app with port-forwarding.",
+      "why": "Manifests declare **desired state**; Kubernetes controllers make it true and keep it true. A **Deployment** manages ReplicaSets of identical **pods** selected by labels; a **ConfigMap** supplies configuration; a **Service** gives the pods one stable name and IP. On Fargate, pods' **resource requests** decide the size and price of each pod's compute.",
+      "steps": [
+        {
+          "text": "Create the manifest file.",
+          "code": {
+            "language": "bash",
+            "title": "tickets.yaml",
+            "content": "mkdir -p ~/lab-eks && cat > ~/lab-eks/tickets.yaml <<'EOF'\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: lab-eks-tickets\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: tickets-config\n  namespace: lab-eks-tickets\ndata:\n  BANNER: \"Concert tickets on sale (v1)\"\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: tickets\n  namespace: lab-eks-tickets\n  labels: { app: tickets }\nspec:\n  replicas: 2\n  selector:\n    matchLabels: { app: tickets }\n  strategy:\n    type: RollingUpdate\n    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }\n  template:\n    metadata:\n      labels: { app: tickets }\n    spec:\n      containers:\n        - name: web\n          image: public.ecr.aws/docker/library/httpd:2.4\n          command: [\"sh\", \"-c\"]\n          args:\n            - echo \"<h1>$BANNER</h1><p>Pod $HOSTNAME</p>\" > /usr/local/apache2/htdocs/index.html && httpd-foreground\n          envFrom:\n            - configMapRef: { name: tickets-config }\n          ports:\n            - containerPort: 80\n          resources:\n            requests: { cpu: 250m, memory: 512Mi }\n          readinessProbe:\n            httpGet: { path: /, port: 80 }\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: tickets\n  namespace: lab-eks-tickets\nspec:\n  selector: { app: tickets }\n  ports:\n    - port: 80\n      targetPort: 80\nEOF"
+          }
+        },
+        {
+          "text": "Apply it and watch the pods start (Fargate needs about a minute per pod).",
+          "code": {
+            "language": "bash",
+            "title": "Apply",
+            "content": "kubectl apply -f ~/lab-eks/tickets.yaml\nkubectl get pods -n lab-eks-tickets -o wide --watch"
+          }
+        },
+        {
+          "text": "When both pods are `Running` and `1/1` ready, press **Ctrl+C**, then reach the service through a port-forward.",
+          "code": {
+            "language": "bash",
+            "title": "Test",
+            "content": "kubectl get nodes\nkubectl port-forward -n lab-eks-tickets service/tickets 8080:80 >/dev/null 2>&1 &\nsleep 3; curl -s localhost:8080; echo; curl -s localhost:8080"
+          }
+        }
+      ],
+      "verify": "Two pods `tickets-…` are `Running` with node names like `fargate-ip-10-0-…`; `kubectl get nodes` shows one `fargate-…` node per pod. `curl` prints `<h1>Concert tickets on sale (v1)</h1>` with a pod name."
+    },
+    {
+      "id": "rollout",
+      "title": "Roll out a change and roll it back",
+      "goal": "Change the banner, roll the Deployment, check the history and undo it.",
+      "why": "Changing the pod template (here an annotation added by `rollout restart` after the ConfigMap changes) creates a new ReplicaSet; with `maxUnavailable: 0` Kubernetes starts a new pod and waits for its readiness probe before removing an old one. `rollout undo` goes back to the previous ReplicaSet. Note that editing a ConfigMap alone doesn't restart pods.",
+      "steps": [
+        {
+          "text": "Update the banner and restart the Deployment.",
+          "code": {
+            "language": "bash",
+            "title": "v2",
+            "content": "kubectl -n lab-eks-tickets patch configmap tickets-config -p '{\"data\":{\"BANNER\":\"Festival passes now available (v2)\"}}'\nkubectl -n lab-eks-tickets rollout restart deployment/tickets\nkubectl -n lab-eks-tickets rollout status deployment/tickets\nkubectl -n lab-eks-tickets rollout history deployment/tickets"
+          }
+        },
+        {
+          "text": "Test through a new port-forward, then undo the rollout.",
+          "code": {
+            "language": "bash",
+            "title": "Check and undo",
+            "content": "pkill -f port-forward; kubectl port-forward -n lab-eks-tickets service/tickets 8080:80 >/dev/null 2>&1 &\nsleep 3; curl -s localhost:8080; echo\nkubectl -n lab-eks-tickets set image deployment/tickets web=public.ecr.aws/docker/library/httpd:2.4-alpine\nkubectl -n lab-eks-tickets rollout status deployment/tickets\nkubectl -n lab-eks-tickets rollout undo deployment/tickets\nkubectl -n lab-eks-tickets rollout history deployment/tickets"
+          }
+        }
+      ],
+      "verify": "`rollout status` reports `successfully rolled out`; `curl` shows `Festival passes now available (v2)`; `rollout history` lists one revision per change; after `undo` the pods use `httpd:2.4` again (`kubectl -n lab-eks-tickets get deploy tickets -o wide` shows the image), and the undone template reappears as the newest revision number."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a pod with nowhere to run",
+      "goal": "Run a pod in the `default` namespace and find out why it stays Pending.",
+      "why": "The cluster has no EC2 nodes, and the only Fargate profile matches `lab-eks-tickets`. A pod outside it has nowhere to be scheduled, so it waits in `Pending` with a scheduling event. The fixes: add a selector to a Fargate profile, add nodes, or use the right namespace.",
+      "steps": [
+        {
+          "text": "Run a pod in `default` and inspect it.",
+          "code": {
+            "language": "bash",
+            "title": "Pending pod",
+            "content": "kubectl run stray --image=public.ecr.aws/docker/library/httpd:2.4 -n default\nsleep 20\nkubectl get pod stray -n default\nkubectl describe pod stray -n default | tail -5"
+          }
+        },
+        {
+          "text": "Fix it by running the same pod in the profiled namespace, then delete both.",
+          "code": {
+            "language": "bash",
+            "title": "Fix",
+            "content": "kubectl run stray --image=public.ecr.aws/docker/library/httpd:2.4 -n lab-eks-tickets\nsleep 60; kubectl get pod stray -n lab-eks-tickets -o wide\nkubectl delete pod stray -n default; kubectl delete pod stray -n lab-eks-tickets"
+          }
+        }
+      ],
+      "verify": "In `default`, `stray` stays `Pending` and `describe` shows a `FailedScheduling` warning such as `no nodes available to schedule pods`. In `lab-eks-tickets` it becomes `Running` on a `fargate-…` node."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "`kubectl` says `You must be logged in to the server (Unauthorized)`.",
+      "cause": "Your IAM identity has no access entry, for example the cluster was created by another identity.",
+      "fix": "In the cluster's **Access** tab, create an access entry for your IAM principal with `AmazonEKSClusterAdminPolicy` (cluster scope)."
+    },
+    {
+      "symptom": "Pods in `lab-eks-tickets` stay `Pending`.",
+      "cause": "The Fargate profile isn't `Active` yet, or its namespace is spelled differently.",
+      "fix": "Wait for `Active`; the profile's namespace must be exactly `lab-eks-tickets`."
+    },
+    {
+      "symptom": "Pods show `ImagePullBackOff` or `ErrImagePull`.",
+      "cause": "The private subnets have no route to the internet (NAT gateway), or the image name is wrong.",
+      "fix": "Check the stack created the NAT gateway and the profile uses the private subnets; check the image name."
+    },
+    {
+      "symptom": "Creating the Fargate profile fails with a subnet error.",
+      "cause": "A public subnet was selected; Fargate only accepts private subnets.",
+      "fix": "Select only the two subnets whose names contain `Private`."
+    },
+    {
+      "symptom": "`curl localhost:8080` fails.",
+      "cause": "The port-forward isn't running or pods aren't ready.",
+      "fix": "Run `pkill -f port-forward`, start the port-forward again, wait 3 seconds and retry."
+    },
+    {
+      "symptom": "CoreDNS pods stay `Pending`.",
+      "cause": "Without nodes or a Fargate profile for `kube-system`, CoreDNS can't run. This lab doesn't need DNS inside the cluster.",
+      "fix": "Optional: add a Fargate profile for `kube-system` with label `k8s-app=kube-dns`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "In CloudShell, delete the workload (this also removes the namespace).",
+      "code": {
+        "language": "bash",
+        "title": "Delete workload",
+        "content": "pkill -f port-forward\nkubectl delete -f ~/lab-eks/tickets.yaml\nrm -rf ~/lab-eks"
+      }
+    },
+    {
+      "text": "**EKS** → `lab-eks-cluster` → **Compute** → **Fargate profiles**: delete `lab-eks-fargate` and wait until it's gone."
+    },
+    {
+      "text": "**EKS** → **Clusters**: delete `lab-eks-cluster` (type the name to confirm) and wait until it's gone (several minutes)."
+    },
+    {
+      "text": "**CloudFormation**: delete the stack `lab-eks-vpc` and wait for `DELETE_COMPLETE`. This removes the NAT gateway, its Elastic IP and the subnets.",
+      "callout": {
+        "kind": "warning",
+        "text": "If the stack deletion fails because a network interface or security group is still in use, wait 10 minutes after the cluster is gone and delete the stack again."
+      }
+    },
+    {
+      "text": "**IAM** → **Roles**: delete `AmazonEKSClusterRole` and `AmazonEKSFargatePodExecutionRole` if you created them for this lab and nothing else uses them."
+    },
+    {
+      "text": "Search for `lab-eks` in EKS, CloudFormation, VPC (NAT gateways, Elastic IPs) and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon EKS control plane",
+      "usage": "1 cluster for about 1.5 hours",
+      "freeTier": false,
+      "cost": "**About $0.15** ($0.10 per hour)"
+    },
+    {
+      "service": "NAT gateway",
+      "usage": "1 gateway for about 1.5 hours, a few hundred MB of image pulls",
+      "freeTier": false,
+      "cost": "**About $0.10** ($0.045 per hour plus $0.045 per GB)"
+    },
+    {
+      "service": "AWS Fargate (EKS pods)",
+      "usage": "2–4 pods of 0.25 vCPU and 0.5 GB for about 1 hour",
+      "freeTier": false,
+      "cost": "About $0.05"
+    },
+    {
+      "service": "Public IPv4 addresses",
+      "usage": "NAT gateway address",
+      "freeTier": false,
+      "cost": "$0.005 per hour"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Which pods does a Fargate profile run on Fargate?",
+      "answer": "Pods whose namespace (and labels, if specified) match one of the profile's selectors; others need nodes."
+    },
+    {
+      "question": "What's the difference between a Deployment and a Service?",
+      "answer": "A Deployment keeps a set of identical pods running and rolls out changes; a Service gives those pods a stable name and IP and load-balances across them."
+    },
+    {
+      "question": "A pod is stuck in Pending on EKS with Fargate. Name two likely causes.",
+      "answer": "No Fargate profile matches its namespace/labels (and there are no nodes), or its resource requests exceed what Fargate supports."
+    },
+    {
+      "question": "How do you undo a bad rollout of a Deployment?",
+      "answer": "`kubectl rollout undo deployment/<name>` (optionally `--to-revision=N`)."
+    },
+    {
+      "question": "How do EKS pods get AWS permissions without node-wide credentials?",
+      "answer": "EKS Pod Identity or IAM roles for service accounts (IRSA): a Kubernetes service account mapped to an IAM role."
+    }
+  ],
+  "extensions": [
+    "Install the **AWS Load Balancer Controller** and expose `tickets` with an Ingress backed by an ALB (IP targets work with Fargate).",
+    "Give the `tickets` service account an IAM role with **EKS Pod Identity** and read an S3 object from a pod.",
+    "Recreate the cluster with **EKS Auto Mode** and compare how nodes, load balancers and storage are handled."
+  ]
+}

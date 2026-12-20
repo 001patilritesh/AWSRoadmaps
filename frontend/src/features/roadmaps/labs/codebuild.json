@@ -1,0 +1,277 @@
+{
+  "service": "codebuild",
+  "title": "AWS CodeBuild — Test and package a Python app with a buildspec, reports and artifacts",
+  "level": "intermediate",
+  "durationMinutes": 55,
+  "estimatedCost": "Under $0.02 (a few build minutes on a small Linux instance)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A receipts service must be tested and packaged the same way every time, not on someone's laptop. You'll write a `buildspec.yml`, give CodeBuild the source as a zip in S3, run builds that install dependencies, run pytest, publish a test report and upload a packaged artifact, and then push a bug and watch the build fail with the failing test in the report.",
+    "learn": [
+      "Write a buildspec: phases, runtime versions, environment variables, on-failure",
+      "Create a build project with a managed image and an S3 source",
+      "Publish test results as a CodeBuild report",
+      "Upload build artifacts to S3",
+      "Read build logs, phase details and environment variables such as `CODEBUILD_BUILD_NUMBER`",
+      "Know caching, compute types and how CodePipeline uses CodeBuild"
+    ],
+    "services": [
+      { "name": "AWS CodeBuild", "role": "The build project, builds and test reports" },
+      { "name": "Amazon S3", "role": "Holds the source zip and the build artifacts" },
+      { "name": "Amazon CloudWatch Logs", "role": "Build logs" },
+      { "name": "AWS IAM", "role": "The project's service role" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/codebuild/architecture.png",
+      "alt": "CodeBuild downloads source.zip from S3, runs the buildspec phases in a managed container, writes logs to CloudWatch, publishes the pytest report and uploads the packaged artifact to S3; a failing test stops the build."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(upload zip, Start build)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "source",
+        "label": "lab-codebuild-<account ID>\nsource/source.zip",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "build",
+        "label": "lab-codebuild-receipts\n(buildspec phases)",
+        "icon": "codebuild",
+        "diagramIcon": "aws.devtools.Codebuild",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "report",
+        "label": "Test report\n(JUnit)",
+        "icon": "codebuild",
+        "diagramIcon": "aws.devtools.Codebuild",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "artifacts",
+        "label": "artifacts/receipts.zip",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "logs",
+        "label": "CloudWatch Logs",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchLogs",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "source", "label": "Upload source.zip" },
+      { "from": "source", "to": "build", "label": "DOWNLOAD_SOURCE" },
+      { "from": "build", "to": "report", "label": "pytest results" },
+      { "from": "build", "to": "artifacts", "label": "UPLOAD_ARTIFACTS" },
+      { "from": "build", "to": "logs", "label": "Build log", "kind": "logs" },
+      { "from": "build", "to": "learner", "label": "Failing test: build FAILED", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to CodeBuild, S3, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "A text editor and a way to make .zip files on your computer.",
+    "Every resource in this lab is named `lab-codebuild` or starts with `lab-codebuild-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "source",
+      "title": "Write the app, its tests and the buildspec",
+      "goal": "Create `app.py`, `test_app.py` and `buildspec.yml`, zip them as `source.zip` and upload to S3.",
+      "why": "The **buildspec** lives with the code, so the build is versioned with it. Phases run in order: `install` (runtimes and tools), `pre_build`, `build`, `post_build`; `reports` publishes test results and `artifacts` lists the files to upload. `on-failure: ABORT` stops at the first failed phase.",
+      "steps": [
+        {
+          "text": "On your computer, create a folder with these three files.",
+          "code": {
+            "language": "python",
+            "title": "app.py",
+            "content": "def total_cents(items):\n    \"\"\"Sum of quantity x unit price for receipt lines.\"\"\"\n    return sum(line[\"qty\"] * line[\"unit_cents\"] for line in items)\n\n\ndef with_tip(cents, percent):\n    return round(cents * (100 + percent) / 100)\n"
+          }
+        },
+        {
+          "text": "Add the tests.",
+          "code": {
+            "language": "python",
+            "title": "test_app.py",
+            "content": "from app import total_cents, with_tip\n\n\ndef test_total_cents_sums_lines():\n    assert total_cents([{\"qty\": 2, \"unit_cents\": 250}, {\"qty\": 1, \"unit_cents\": 320}]) == 820\n\n\ndef test_with_tip_rounds_to_cents():\n    assert with_tip(820, 10) == 902\n"
+          }
+        },
+        {
+          "text": "Add the buildspec.",
+          "code": {
+            "language": "yaml",
+            "title": "buildspec.yml",
+            "content": "version: 0.2\n\nenv:\n  variables:\n    APP_NAME: lab-codebuild-receipts\n\nphases:\n  install:\n    runtime-versions:\n      python: 3.12\n    commands:\n      - pip install pytest\n  pre_build:\n    commands:\n      - echo \"Build $CODEBUILD_BUILD_NUMBER of $APP_NAME\"\n  build:\n    on-failure: ABORT\n    commands:\n      - python -m pytest --junitxml=reports/junit.xml\n      - mkdir -p dist && cp app.py dist/\n      - echo \"$CODEBUILD_BUILD_ID\" > dist/build.txt\n      - cd dist && zip -r ../receipts.zip . && cd ..\n\nreports:\n  lab-codebuild-tests:\n    files:\n      - junit.xml\n    base-directory: reports\n    file-format: JUNITXML\n\nartifacts:\n  files:\n    - receipts.zip\n"
+          }
+        },
+        {
+          "text": "Select the three files (not the folder) and zip them as `source.zip`. Open **S3** → **Create bucket** `lab-codebuild-ACCOUNT_ID` (your 12-digit account ID), defaults → **Create bucket**. In it, create folder `source` and upload `source.zip` there.",
+          "callout": {
+            "kind": "note",
+            "text": "**Bucket name** — e.g. `lab-codebuild-111122223333`."
+          }
+        }
+      ],
+      "verify": "The bucket contains `source/source.zip`, and the zip has `app.py`, `test_app.py` and `buildspec.yml` at its root."
+    },
+    {
+      "id": "project",
+      "title": "Create the build project",
+      "goal": "Create `lab-codebuild-receipts` with the S3 source, a managed Amazon Linux image and S3 artifacts.",
+      "why": "A build project defines **where the source is**, the **environment** (a managed or custom Docker image, compute size, privileged mode for Docker builds), the **buildspec** location and **artifacts**. Each build runs in a fresh container, so builds are repeatable; the service role decides what the build can access.",
+      "steps": [
+        { "text": "Open **CodeBuild** → **Build projects** → **Create project**." },
+        {
+          "text": "Enter these values and choose **Create build project**.",
+          "fields": [
+            { "field": "Project name", "value": "lab-codebuild-receipts" },
+            { "field": "Source provider", "value": "Amazon S3" },
+            { "field": "Bucket / S3 object key", "value": "Your Bucket name / source/source.zip" },
+            {
+              "field": "Provisioning model / Environment image",
+              "value": "On-demand / Managed image"
+            },
+            {
+              "field": "Compute / Operating system / Image",
+              "value": "EC2 / Amazon Linux / aws/codebuild/amazonlinux-x86_64-standard:5.0"
+            },
+            {
+              "field": "Service role",
+              "value": "New service role (codebuild-lab-codebuild-receipts-service-role)"
+            },
+            { "field": "Buildspec", "value": "Use a buildspec file" },
+            { "field": "Artifacts type / Bucket", "value": "Amazon S3 / Your Bucket name" },
+            { "field": "Artifacts Name / Path", "value": "receipts-build / artifacts" },
+            { "field": "Artifacts packaging", "value": "None" },
+            { "field": "Logs", "value": "CloudWatch logs (default)" }
+          ]
+        }
+      ],
+      "verify": "`lab-codebuild-receipts` appears in **Build projects** with source `Amazon S3`, and its service role exists in IAM."
+    },
+    {
+      "id": "first-build",
+      "title": "Run a build and read the results",
+      "goal": "Start a build and look at its phases, log, test report and artifact.",
+      "why": "The build log streams to CloudWatch Logs; **Phase details** show each phase's status and duration (useful to see slow installs that caching could fix). **Reports** keep test results over time with pass rates and durations.",
+      "steps": [
+        {
+          "text": "On the project, choose **Start build** and wait for **Status** `Succeeded` (1–3 minutes)."
+        },
+        {
+          "text": "Open the build: read **Build logs** (find `Build 1 of lab-codebuild-receipts` and `2 passed`), then **Phase details**."
+        },
+        {
+          "text": "Open **Reports** (or the build's **Reports** tab) and the report `lab-codebuild-receipts-lab-codebuild-tests`."
+        },
+        {
+          "text": "Open **S3** → your bucket → `artifacts/receipts-build/` and download `receipts.zip`."
+        }
+      ],
+      "verify": "Every phase from `SUBMITTED` to `COMPLETED` is `Succeeded`; the report shows 2 test cases passed; the artifact `receipts.zip` contains `app.py` and `build.txt` with the build ID."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: push a bug",
+      "goal": "Introduce a rounding bug, rebuild, and find the failure in the log and the report.",
+      "why": "A build is only as good as its tests: the failing test stops the build before packaging, so the broken code never becomes an artifact a pipeline could deploy. In CodePipeline, a failed CodeBuild action stops the pipeline at that stage.",
+      "steps": [
+        {
+          "text": "In `app.py`, change `round(cents * (100 + percent) / 100)` to `int(cents * (100 + percent) / 100 - 1)`, zip the three files again as `source.zip` and upload it to `source/`, replacing the old one."
+        },
+        { "text": "Choose **Start build** again and open the new build." },
+        { "text": "Open its **Reports** tab and the latest report." }
+      ],
+      "verify": "The build status is `Failed` in the `BUILD` phase, and `POST_BUILD` is skipped because of `on-failure: ABORT`. The log shows `FAILED test_app.py::test_with_tip_rounds_to_cents - assert 901 == 902`, and the report shows 1 passed and 1 failed test. Fix `app.py`, upload and build again to get back to green."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The build fails in `DOWNLOAD_SOURCE` with `NoSuchKey` or access denied.",
+      "cause": "The object key or bucket is wrong, or the service role can't read the bucket.",
+      "fix": "Check the project's source is exactly `source/source.zip` in your bucket; the console-created role includes access to it."
+    },
+    {
+      "symptom": "`YAML_FILE_ERROR` or `BUILDSPEC_FILE_NOT_FOUND`.",
+      "cause": "`buildspec.yml` isn't at the zip's root, or its indentation is broken.",
+      "fix": "Zip the files themselves, not their folder, and keep the buildspec's 2-space indentation."
+    },
+    {
+      "symptom": "`Unknown runtime version named '3.12' of python`.",
+      "cause": "The image doesn't support that runtime version.",
+      "fix": "Use image `amazonlinux-x86_64-standard:5.0` or change `python: 3.12` to a version listed for your image in the CodeBuild docs."
+    },
+    {
+      "symptom": "The report isn't created; the log says `AccessDenied` on `CreateReportGroup`.",
+      "cause": "The service role was created without report permissions or for another project name.",
+      "fix": "Add `codebuild:CreateReportGroup`, `CreateReport`, `UpdateReport`, `BatchPutTestCases` on `report-group/lab-codebuild-receipts-*` to the role."
+    },
+    {
+      "symptom": "No artifact appears in S3.",
+      "cause": "The build failed, or the artifact path/name differs.",
+      "fix": "Only successful builds produce the package here; look under `artifacts/receipts-build/`."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**CodeBuild** → **Build projects**: delete `lab-codebuild-receipts` (choose to delete its build history). **Report groups**: delete `lab-codebuild-receipts-lab-codebuild-tests`."
+    },
+    { "text": "**S3**: empty and delete your `lab-codebuild-` bucket." },
+    {
+      "text": "**IAM** → **Roles**: delete `codebuild-lab-codebuild-receipts-service-role` and its policy `CodeBuildBasePolicy-lab-codebuild-receipts-us-east-1`."
+    },
+    {
+      "text": "**CloudWatch** → **Log groups**: delete `/aws/codebuild/lab-codebuild-receipts`. Search for `lab-codebuild` to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS CodeBuild (general1.small, Linux)",
+      "usage": "About 5 build minutes",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (100 build minutes a month), otherwise about $0.005 per minute"
+    },
+    {
+      "service": "Amazon S3 and CloudWatch Logs",
+      "usage": "A few small files and logs",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Name the buildspec phases in order.",
+      "answer": "`install`, `pre_build`, `build`, `post_build` (plus the service's own DOWNLOAD_SOURCE, UPLOAD_ARTIFACTS and FINALIZING)."
+    },
+    {
+      "question": "Builds spend minutes downloading the same dependencies. What do you add?",
+      "answer": "A `cache` section (local or S3 cache) with the dependency directories, e.g. `/root/.cache/pip/**/*`."
+    },
+    {
+      "question": "A build needs a database password. Where should it come from?",
+      "answer": "`env: parameter-store:` or `env: secrets-manager:` in the buildspec, with the service role allowed to read it; never plain text in the buildspec."
+    },
+    {
+      "question": "How do you build Docker images inside CodeBuild?",
+      "answer": "Turn on privileged mode in the environment and run `docker build`/`docker push` (logging in to ECR in `pre_build`)."
+    },
+    {
+      "question": "Where do you see the pass/fail history of your unit tests across builds?",
+      "answer": "In CodeBuild test reports (report groups), fed by the `reports` section of the buildspec."
+    }
+  ],
+  "extensions": [
+    "Add a `cache: paths: [/root/.cache/pip/**/*]` section with an S3 cache location and compare `INSTALL` phase times.",
+    "Read a value from Parameter Store with `env: parameter-store:` and print its length in `pre_build`.",
+    "Use this project as the build stage of a pipeline (see the CodePipeline lab)."
+  ]
+}

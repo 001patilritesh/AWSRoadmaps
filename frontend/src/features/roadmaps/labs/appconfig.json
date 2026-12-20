@@ -1,0 +1,284 @@
+{
+  "service": "appconfig",
+  "title": "AWS AppConfig — A feature flag with a gradual rollout and automatic rollback",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.01 (a few configuration requests and one alarm)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A café chain is launching a new checkout with discounts, and wants to turn it on without redeploying code and turn it off instantly if anything goes wrong. You'll create a feature flag in AppConfig, read it from a Lambda function through the AppConfig Data API, roll it out with a gradual deployment strategy, and then deploy a bad discount that makes the function fail, so a CloudWatch alarm makes AppConfig roll the flag back by itself.",
+    "learn": [
+      "Know AppConfig's parts: application, environment, configuration profile, deployment strategy",
+      "Create feature flags with attributes and constraints",
+      "Read configuration with StartConfigurationSession and GetLatestConfiguration, and cache it",
+      "Roll out with a linear deployment strategy and bake time",
+      "Roll back automatically with a CloudWatch alarm monitor",
+      "Know the AppConfig Agent Lambda extension and freeform configuration with validators"
+    ],
+    "services": [
+      {
+        "name": "AWS AppConfig",
+        "role": "The application, environment, flag profile and deployments"
+      },
+      { "name": "AWS Lambda", "role": "The checkout function that reads the flag" },
+      {
+        "name": "Amazon CloudWatch",
+        "role": "An alarm on the function's errors that triggers rollback"
+      },
+      { "name": "AWS IAM", "role": "The function's role and AppConfig's monitor role" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/appconfig/architecture.png",
+      "alt": "You deploy a new version of the checkout flags to the dev environment with a gradual strategy; the checkout function polls AppConfig for the latest flags; a CloudWatch alarm on the function's errors makes AppConfig roll the deployment back."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(Start deployment, tests)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "appconfig",
+        "label": "lab-appconfig-shop / dev\nflags: checkout-flags",
+        "icon": "appconfig",
+        "diagramIcon": "aws.management.SystemsManagerAppConfig",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "fn",
+        "label": "lab-appconfig-checkout",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "alarm",
+        "label": "lab-appconfig-checkout-errors",
+        "icon": "cloudwatch",
+        "diagramIcon": "aws.management.CloudwatchAlarm",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "appconfig", "label": "Deploy flag version (gradual)" },
+      { "from": "fn", "to": "appconfig", "label": "GetLatestConfiguration (poll)" },
+      { "from": "fn", "to": "alarm", "label": "Errors metric", "kind": "logs" },
+      { "from": "alarm", "to": "appconfig", "label": "ALARM: roll back", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to AppConfig, Lambda, CloudWatch and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "Every resource in this lab is named `lab-appconfig` or starts with `lab-appconfig-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "flags",
+      "title": "Create the application, environment and feature flag",
+      "goal": "Create `lab-appconfig-shop` with environment `dev` and a flag profile `checkout-flags` containing a disabled flag `new-checkout`.",
+      "why": "An **application** groups configuration; an **environment** is where it's deployed (dev, prod, a region); a **configuration profile** is one piece of configuration: **feature flags** (on/off with typed **attributes** and constraints) or **freeform** JSON/YAML/text with validators. Every change creates a new version, and nothing reaches clients until it's **deployed**.",
+      "steps": [
+        {
+          "text": "Open **AWS AppConfig** → **Create application**: **Name** `lab-appconfig-shop` → **Create application**."
+        },
+        {
+          "text": "Under **Environments**, **Create environment**: **Name** `dev` → **Create environment** (you'll add a monitor later)."
+        },
+        {
+          "text": "Under **Configuration profiles and feature flags**, choose **Create** → **Feature flag**, **Configuration profile name** `checkout-flags` → **Next**."
+        },
+        {
+          "text": "Choose **Define flag** (or **Add new flag**) and enter these values, then **Create flag** and **Save new version**.",
+          "fields": [
+            { "field": "Flag name / key", "value": "new-checkout" },
+            { "field": "Enabled", "value": "Off" },
+            { "field": "Attribute 1", "value": "discountPercent — Type Number — Value 10" },
+            { "field": "Attribute 1 constraint", "value": "Minimum 0, Maximum 50, Required" }
+          ]
+        }
+      ],
+      "verify": "`checkout-flags` shows flag `new-checkout` **Disabled** with attribute `discountPercent` = 10, and **Version** 1 in the profile's version list."
+    },
+    {
+      "id": "function",
+      "title": "Read the flag from a function",
+      "goal": "Create `lab-appconfig-checkout`, which polls the flag through the AppConfig Data API and caches it.",
+      "why": "Clients start a **configuration session** once, then call **GetLatestConfiguration** with the token from the previous call; an empty response means \"no change\", so the client keeps its cached copy. The poll interval (minimum 15 seconds) limits calls. The **AppConfig Agent Lambda extension** does the same as a local HTTP endpoint without code.",
+      "steps": [
+        {
+          "text": "Create the role `lab-appconfig-checkout-role` for **Lambda** with `AWSLambdaBasicExecutionRole` and an inline policy `lab-appconfig-read`.",
+          "code": {
+            "language": "json",
+            "title": "lab-appconfig-read",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ReadFlags\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"appconfig:StartConfigurationSession\", \"appconfig:GetLatestConfiguration\"],\n      \"Resource\": \"*\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Create the function `lab-appconfig-checkout` (Python 3.14 or the newest Python 3 listed, `arm64`, role `lab-appconfig-checkout-role`) with this code and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\nimport time\n\nimport boto3\n\nCLIENT = boto3.client(\"appconfigdata\")\nPOLL_SECONDS = 15\n_state = {\"token\": None, \"flags\": {}, \"polled_at\": 0.0}\n\n\ndef flags():\n    \"\"\"Latest flags, polling AppConfig at most every 15 seconds.\"\"\"\n    if _state[\"token\"] is None:\n        _state[\"token\"] = CLIENT.start_configuration_session(\n            ApplicationIdentifier=\"lab-appconfig-shop\", EnvironmentIdentifier=\"dev\",\n            ConfigurationProfileIdentifier=\"checkout-flags\", RequiredMinimumPollIntervalInSeconds=POLL_SECONDS,\n        )[\"InitialConfigurationToken\"]\n    if time.time() - _state[\"polled_at\"] >= POLL_SECONDS:\n        response = CLIENT.get_latest_configuration(ConfigurationToken=_state[\"token\"])\n        _state[\"token\"] = response[\"NextPollConfigurationToken\"]\n        _state[\"polled_at\"] = time.time()\n        body = response[\"Configuration\"].read()\n        if body:  # empty means unchanged\n            _state[\"flags\"] = json.loads(body)\n    return _state[\"flags\"]\n\n\ndef lambda_handler(event, context):\n    flag = flags().get(\"new-checkout\", {\"enabled\": False})\n    cents = 2000\n    if not flag.get(\"enabled\"):\n        return {\"checkout\": \"classic\", \"totalCents\": cents}\n    discount = flag.get(\"discountPercent\", 0)\n    if discount > 30:\n        raise ValueError(f\"Discount {discount}% is above the 30% the payment provider accepts\")\n    return {\"checkout\": \"new\", \"discountPercent\": discount, \"totalCents\": round(cents * (100 - discount) / 100)}\n"
+          }
+        },
+        { "text": "Test it with an empty event (`{}`)." }
+      ],
+      "verify": "The test fails or returns `{\"checkout\": \"classic\", \"totalCents\": 2000}` with no flags yet: nothing has been deployed to `dev`, so the function falls back to the classic checkout (if it reports `BadRequestException`, deploy in the next task first)."
+    },
+    {
+      "id": "deploy",
+      "title": "Turn the flag on with a gradual deployment",
+      "goal": "Create the strategy `lab-appconfig-gradual` and deploy a version with `new-checkout` enabled.",
+      "why": "A **deployment strategy** sets how fast a version reaches clients: **deployment time**, **growth type** (linear or exponential), **growth factor** (the step) and **final bake time** (watching alarms after 100%). AppConfig's predefined strategies include `AppConfig.AllAtOnce` and `AppConfig.Linear50PercentEvery30Seconds`.",
+      "steps": [
+        {
+          "text": "Open **Deployment strategies** → **Create deployment strategy** with these values → **Create deployment strategy**.",
+          "fields": [
+            { "field": "Name", "value": "lab-appconfig-gradual" },
+            { "field": "Type", "value": "Linear" },
+            { "field": "Step percentage", "value": "50" },
+            { "field": "Deployment time", "value": "2 minutes" },
+            { "field": "Bake time", "value": "3 minutes" }
+          ]
+        },
+        {
+          "text": "In `checkout-flags`, turn `new-checkout` **On** (keep `discountPercent` 10) and **Save new version** (version 2)."
+        },
+        {
+          "text": "Choose **Start deployment**: **Environment** `dev`, **Hosted configuration version** `2`, **Deployment strategy** `lab-appconfig-gradual` → **Start deployment**."
+        },
+        { "text": "Run the function's test every 20–30 seconds while the deployment progresses." }
+      ],
+      "verify": "The deployment moves through `DEPLOYING` (50%, 100%) and `BAKING` to `COMPLETE`. The function switches to `{\"checkout\": \"new\", \"discountPercent\": 10, \"totalCents\": 1800}` (once its session is in the rolled-out share; a new session or test after the deployment always gets it)."
+    },
+    {
+      "id": "monitor",
+      "title": "Add an alarm monitor",
+      "goal": "Create an alarm on the function's errors and attach it to the `dev` environment.",
+      "why": "An environment can have up to 5 CloudWatch alarm **monitors**. If any goes into `ALARM` during a deployment or its bake time, AppConfig rolls back to the previous version. AppConfig needs a role it can assume to read the alarms.",
+      "steps": [
+        {
+          "text": "Open **CloudWatch** → **Alarms** → **Create alarm** → **Select metric** → **Lambda** → **By Function Name** → `lab-appconfig-checkout` / `Errors`. Set **Statistic** `Sum`, **Period** `1 minute`, **Threshold** `Greater/Equal` `1`, **Datapoints** `1 out of 1`, **Treat missing data** `as good (not breaching)`, no notification, name `lab-appconfig-checkout-errors` → **Create alarm**."
+        },
+        {
+          "text": "Create an IAM role `lab-appconfig-monitor-role`: **Custom trust policy** with this JSON, then add an inline policy allowing `cloudwatch:DescribeAlarms` on `*`.",
+          "code": {
+            "language": "json",
+            "title": "Trust policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": { \"Service\": \"appconfig.amazonaws.com\" },\n      \"Action\": \"sts:AssumeRole\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "In AppConfig, open `lab-appconfig-shop` → environment `dev` → **Edit** → **Monitors** → **Add**: **CloudWatch alarm** `lab-appconfig-checkout-errors`, **IAM role** `lab-appconfig-monitor-role` → **Save**."
+        }
+      ],
+      "verify": "The `dev` environment lists the monitor `lab-appconfig-checkout-errors`; the alarm is in state `OK` (or `Insufficient data` until the function runs)."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a discount the payment provider rejects",
+      "goal": "Deploy `discountPercent` 40, let the function fail, and watch AppConfig roll back.",
+      "why": "The flag's constraint (0–50) allows 40, but the code knows a stricter business rule: the bad value passes validation and only shows up as errors at runtime. The alarm monitor turns those errors into an automatic rollback, so the flag returns to the last good version without anyone redeploying code.",
+      "steps": [
+        {
+          "text": "Set `discountPercent` to `40`, **Save new version** (version 3), and **Start deployment** of version 3 to `dev` with `lab-appconfig-gradual`."
+        },
+        {
+          "text": "Run the function's test every 20 seconds: once it gets version 3 it fails. Keep testing for 2–3 minutes so the alarm fires."
+        },
+        {
+          "text": "Watch the deployment and the alarm. When the deployment shows `ROLLED_BACK`, wait 30 seconds and test again."
+        }
+      ],
+      "verify": "Tests fail with `ValueError: Discount 40% is above the 30% the payment provider accepts`; the alarm goes to `In alarm`; the deployment's state becomes `ROLLED_BACK` with an event naming the alarm. After the rollback the function returns `discountPercent` 10 again."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The function fails with `ResourceNotFoundException` or `BadRequestException` on `StartConfigurationSession`.",
+      "cause": "The application, environment or profile names differ, or nothing has been deployed to `dev` yet.",
+      "fix": "Use exactly `lab-appconfig-shop`, `dev`, `checkout-flags`, and complete a deployment first."
+    },
+    {
+      "symptom": "`AccessDeniedException` from the function.",
+      "cause": "The inline policy is missing or the role isn't usable yet.",
+      "fix": "Add `lab-appconfig-read` to `lab-appconfig-checkout-role` and wait ~10 seconds."
+    },
+    {
+      "symptom": "The function still shows the old flag after a deployment.",
+      "cause": "Its cache: it polls at most every 15 seconds, and during a gradual rollout its session may not be in the rolled-out share yet.",
+      "fix": "Test again after 15–30 seconds, or after the deployment completes."
+    },
+    {
+      "symptom": "The deployment completes instead of rolling back.",
+      "cause": "The alarm didn't fire during deployment or bake time (not enough failed invocations), or the monitor role can't read alarms.",
+      "fix": "Keep testing during the bake time; check the alarm's state and that `lab-appconfig-monitor-role` trusts `appconfig.amazonaws.com` and allows `cloudwatch:DescribeAlarms`."
+    },
+    {
+      "symptom": "Saving the flag fails with a constraint error.",
+      "cause": "The value is outside 0–50 or the attribute isn't a number.",
+      "fix": "Enter a number between 0 and 50."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**AppConfig** → `lab-appconfig-shop`: delete the configuration profile `checkout-flags` (delete its versions if asked), the environment `dev`, then the application."
+    },
+    { "text": "**Deployment strategies**: delete `lab-appconfig-gradual`." },
+    { "text": "**CloudWatch** → **Alarms**: delete `lab-appconfig-checkout-errors`." },
+    {
+      "text": "**Lambda**: delete `lab-appconfig-checkout` and its log group `/aws/lambda/lab-appconfig-checkout`."
+    },
+    {
+      "text": "**IAM** → **Roles**: delete `lab-appconfig-checkout-role` and `lab-appconfig-monitor-role`. Search for `lab-appconfig` to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS AppConfig",
+      "usage": "A few hundred configuration requests, 3 deployments",
+      "freeTier": false,
+      "cost": "Under $0.01 ($0.0000002 per request, $0.0008 per configuration received)"
+    },
+    {
+      "service": "CloudWatch alarm",
+      "usage": "1 standard alarm for a few hours",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "How do you turn a feature on for all users without redeploying code, and off instantly if needed?",
+      "answer": "Put it behind an AppConfig feature flag that the code reads at runtime; deploy a new flag version to enable it, or stop/roll back the deployment."
+    },
+    {
+      "question": "What makes AppConfig roll back a configuration deployment automatically?",
+      "answer": "A CloudWatch alarm attached to the environment as a monitor going into ALARM during the deployment or its bake time."
+    },
+    {
+      "question": "Which two API calls does a client use to fetch configuration, and what does an empty response mean?",
+      "answer": "`StartConfigurationSession` once, then `GetLatestConfiguration` with the latest token; an empty configuration means it hasn't changed since the last call."
+    },
+    {
+      "question": "How do you stop invalid JSON configuration from ever being deployed?",
+      "answer": "Add a JSON Schema validator or a Lambda validator to the freeform configuration profile; feature flags have built-in type and constraint checks."
+    },
+    {
+      "question": "AppConfig or Parameter Store for a config change that must roll out gradually with automatic rollback?",
+      "answer": "AppConfig: deployment strategies, bake time and alarm-based rollback; Parameter Store values change instantly for everyone."
+    }
+  ],
+  "extensions": [
+    "Replace the SDK code with the **AWS AppConfig Agent Lambda extension** layer and read `http://localhost:2772/applications/lab-appconfig-shop/environments/dev/configurations/checkout-flags`.",
+    "Add a freeform JSON profile with a JSON Schema validator and try to save invalid JSON.",
+    "Use a **multi-variant feature flag** to give 20% of users a different discount based on a context attribute."
+  ]
+}

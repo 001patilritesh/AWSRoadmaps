@@ -1,0 +1,348 @@
+{
+  "service": "cognito",
+  "title": "Amazon Cognito — Sign-up, tokens and per-user AWS credentials for a notes app",
+  "level": "intermediate",
+  "durationMinutes": 80,
+  "estimatedCost": "Under $0.01 (Cognito's free tier covers the users; a few Lambda and S3 requests)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A notes app lets people sign up with their email, then stores each person's notes in S3 where nobody else can read them. You'll create a Cognito user pool with a managed sign-up page, sign a user in from a small 'client' Lambda function and read the claims inside the tokens, then use an identity pool to trade the ID token for temporary AWS credentials that can reach only that user's own S3 folder.",
+    "learn": [
+      "Create a user pool, an app client and the managed login page",
+      "Sign up and confirm a user, and put them in a group",
+      "Read ID, access and refresh tokens and their claims",
+      "Exchange a user pool token for AWS credentials with an identity pool",
+      "Scope S3 access per user with `${cognito-identity.amazonaws.com:sub}`",
+      "Know where federation (Google, SAML, OIDC) plugs in"
+    ],
+    "services": [
+      { "name": "Amazon Cognito user pools", "role": "Sign-up, sign-in, groups and tokens" },
+      {
+        "name": "Amazon Cognito identity pools",
+        "role": "Trade tokens for temporary AWS credentials"
+      },
+      {
+        "name": "AWS Lambda",
+        "role": "Plays the client app: signs in, decodes tokens, uses the credentials"
+      },
+      { "name": "Amazon S3", "role": "The notes bucket with one folder per user" },
+      { "name": "AWS IAM", "role": "The authenticated role and its per-user policy" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/cognito/architecture.png",
+      "alt": "The user signs up on the managed login page of the user pool; the client function signs in with the user pool and receives tokens, trades the ID token at the identity pool for temporary credentials of the authenticated role, and writes to the user's own folder in S3; a tampered token is rejected."
+    },
+    "nodes": [
+      { "id": "user", "label": "User\n(managed login page)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "pool",
+        "label": "User pool\n(group premium)",
+        "icon": "cognito",
+        "group": ["AWS Cloud — us-east-1", "Amazon Cognito"]
+      },
+      {
+        "id": "client",
+        "label": "lab-cognito-client\n(the app)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "identities",
+        "label": "lab-cognito-identities\n(identity pool)",
+        "icon": "cognito",
+        "group": ["AWS Cloud — us-east-1", "Amazon Cognito"]
+      },
+      {
+        "id": "role",
+        "label": "lab-cognito-auth-role",
+        "icon": "iam",
+        "diagramIcon": "aws.security.IAMRole",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "s3",
+        "label": "lab-cognito-notes-<account ID>\n<identity ID>/notes.txt",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "user", "to": "pool", "label": "Sign up + confirm email" },
+      { "from": "client", "to": "pool", "label": "InitiateAuth → ID/access/refresh tokens" },
+      { "from": "client", "to": "identities", "label": "GetId + GetCredentialsForIdentity" },
+      { "from": "identities", "to": "role", "label": "Assume authenticated role" },
+      { "from": "client", "to": "s3", "label": "Put/List own folder only" },
+      {
+        "from": "identities",
+        "to": "client",
+        "label": "Tampered token: NotAuthorized",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Cognito, Lambda, S3 and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "An email address you can read, for the sign-up code.",
+    "Every resource in this lab is named `lab-cognito` or starts with `lab-cognito-` (the user pool's ID is generated), so you can find and delete them all at the end.",
+    "Open a notes file for the 📝 values you'll need in later tasks."
+  ],
+  "tasks": [
+    {
+      "id": "user-pool",
+      "title": "Create the user pool and app client",
+      "goal": "Create a user pool with email sign-in and self-registration, and an app client named `lab-cognito-web`.",
+      "why": "A **user pool** is a user directory and OpenID Connect provider: it signs users up and in (with MFA, password policies, social and SAML federation) and issues JSON Web Tokens. An **app client** is one application allowed to use the pool; public clients (browser, mobile) have no secret.",
+      "steps": [
+        { "text": "Open **Cognito** → **User pools** → **Create user pool**." },
+        {
+          "text": "Enter these values and choose **Create user directory**.",
+          "fields": [
+            {
+              "field": "Define your application — Application type",
+              "value": "Single-page application (SPA)"
+            },
+            { "field": "Name your application", "value": "lab-cognito-web" },
+            { "field": "Options for sign-in identifiers", "value": "Email" },
+            { "field": "Self-registration", "value": "Enable self-registration (selected)" },
+            { "field": "Required attributes for sign-up", "value": "email" },
+            { "field": "Add a return URL", "value": "http://localhost:8080/callback" }
+          ]
+        },
+        {
+          "text": "Choose **Go to overview**. Copy the pool's **User pool ID**, then open **App clients** → `lab-cognito-web` and copy its **Client ID**.",
+          "callout": {
+            "kind": "note",
+            "text": "**User pool ID** (e.g. `us-east-1_AbCdEf123`) and **Client ID** (e.g. `3k9q…`)."
+          }
+        },
+        {
+          "text": "On `lab-cognito-web`, choose **Edit** next to **App client information**, select **Sign in with username and password: ALLOW_USER_PASSWORD_AUTH** in **Authentication flows** (keep the others), and **Save changes**.",
+          "callout": {
+            "kind": "tip",
+            "text": "Real apps prefer SRP or the managed login page; the username-password flow lets the lab's function sign in without a browser."
+          }
+        }
+      ],
+      "verify": "The user pool exists with sign-in identifier `Email`, and `lab-cognito-web` lists `ALLOW_USER_PASSWORD_AUTH` among its authentication flows."
+    },
+    {
+      "id": "sign-up",
+      "title": "Sign up on the managed login page and join a group",
+      "goal": "Sign up a user through the hosted page, confirm the email, and add the user to group `premium`.",
+      "why": "**Managed login** is a hosted sign-up and sign-in page you can brand, so the app never handles passwords. After sign-in it redirects to the return URL with an authorization **code** that the app exchanges for tokens (here localhost isn't running, which is fine). **Groups** appear in tokens as `cognito:groups` and can map to IAM roles.",
+      "steps": [
+        {
+          "text": "In `lab-cognito-web`, choose **View login page**. Choose **Create an account**, enter your email and a password (at least 8 characters with upper case, lower case, a number and a symbol), and confirm with the code sent to you.",
+          "callout": {
+            "kind": "note",
+            "text": "**User email** and **User password** — the ones you just used; you'll pass them to the test function."
+          }
+        },
+        {
+          "text": "After confirming, the browser goes to `http://localhost:8080/callback?code=…` and shows a connection error. Look at the address bar: the `code` is what a real app would exchange for tokens."
+        },
+        {
+          "text": "Back in the user pool, open **Groups** → **Create group**: **Group name** `premium` → **Create group**. Open the group → **Add user to group** → select your user → **Add**."
+        }
+      ],
+      "verify": "**Users** lists your email with **Confirmation status** `Confirmed` and **Email verified** `Yes`; the `premium` group lists the user."
+    },
+    {
+      "id": "tokens",
+      "title": "Sign in from the app and read the tokens",
+      "goal": "Create `lab-cognito-client`, sign in with your user and look at the claims in the ID and access tokens.",
+      "why": "The **ID token** says who the user is (email, groups, `aud` = client ID) and is meant for the app; the **access token** says what the caller may do (`scope`) and is sent to APIs; the **refresh token** gets new tokens without asking for the password. ID and access tokens last 1 hour by default. A JWT is three base64 parts: header, payload, signature; anyone can read the payload, only Cognito can sign it.",
+      "steps": [
+        {
+          "text": "Create an S3 bucket `lab-cognito-notes-ACCOUNT_ID` (your 12-digit account ID) with defaults; you'll use it in the next task.",
+          "callout": {
+            "kind": "note",
+            "text": "**Bucket name** — e.g. `lab-cognito-notes-111122223333`."
+          }
+        },
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch**: **Function name** `lab-cognito-client`, **Runtime** Python 3.14 (or the newest Python 3 listed), **Architecture** `arm64`, default execution role. Replace the code with this and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import base64\nimport json\nimport os\n\nimport boto3\nfrom botocore.exceptions import ClientError\n\nREGION = \"us-east-1\"\nIDP = boto3.client(\"cognito-idp\", region_name=REGION)\nIDENTITY = boto3.client(\"cognito-identity\", region_name=REGION)\n\n\ndef claims(token):\n    payload = token.split(\".\")[1]\n    return json.loads(base64.urlsafe_b64decode(payload + \"=\" * (-len(payload) % 4)))\n\n\ndef tamper(token):\n    header, _, signature = token.split(\".\")\n    fake = {**claims(token), \"email\": \"admin@example.com\"}\n    body = base64.urlsafe_b64encode(json.dumps(fake).encode()).decode().rstrip(\"=\")\n    return \".\".join([header, body, signature])\n\n\ndef aws_credentials(id_token):\n    logins = {f\"cognito-idp.{REGION}.amazonaws.com/{os.environ['USER_POOL_ID']}\": id_token}\n    identity_id = IDENTITY.get_id(IdentityPoolId=os.environ[\"IDENTITY_POOL_ID\"], Logins=logins)[\"IdentityId\"]\n    creds = IDENTITY.get_credentials_for_identity(IdentityId=identity_id, Logins=logins)[\"Credentials\"]\n    return identity_id, boto3.client(\"s3\", aws_access_key_id=creds[\"AccessKeyId\"],\n                                     aws_secret_access_key=creds[\"SecretKey\"], aws_session_token=creds[\"SessionToken\"])\n\n\ndef notes(id_token):\n    identity_id, s3 = aws_credentials(id_token)\n    bucket = os.environ[\"BUCKET\"]\n    s3.put_object(Bucket=bucket, Key=f\"{identity_id}/notes.txt\", Body=b\"Buy flour on Friday\")\n    mine = s3.list_objects_v2(Bucket=bucket, Prefix=f\"{identity_id}/\").get(\"Contents\", [])\n    try:\n        s3.list_objects_v2(Bucket=bucket, Prefix=\"someone-else/\")\n        others = \"allowed (policy too broad!)\"\n    except ClientError as error:\n        others = error.response[\"Error\"][\"Code\"]\n    return {\"identityId\": identity_id, \"myFiles\": [o[\"Key\"] for o in mine], \"othersFolder\": others}\n\n\ndef lambda_handler(event, context):\n    auth = IDP.initiate_auth(ClientId=os.environ[\"CLIENT_ID\"], AuthFlow=\"USER_PASSWORD_AUTH\",\n                             AuthParameters={\"USERNAME\": event[\"email\"], \"PASSWORD\": event[\"password\"]})\n    tokens = auth[\"AuthenticationResult\"]\n    id_claims, access_claims = claims(tokens[\"IdToken\"]), claims(tokens[\"AccessToken\"])\n    result = {\n        \"idToken\": {k: id_claims.get(k) for k in (\"email\", \"email_verified\", \"cognito:groups\", \"token_use\", \"aud\", \"iss\")},\n        \"accessToken\": {k: access_claims.get(k) for k in (\"token_use\", \"scope\", \"client_id\", \"cognito:groups\")},\n        \"expiresInSeconds\": tokens[\"ExpiresIn\"],\n        \"gotRefreshToken\": \"RefreshToken\" in tokens,\n    }\n    if event.get(\"action\") == \"notes\":\n        result[\"notes\"] = notes(tokens[\"IdToken\"])\n    if event.get(\"action\") == \"tamper\":\n        result[\"notes\"] = notes(tamper(tokens[\"IdToken\"]))\n    return result\n"
+          }
+        },
+        {
+          "text": "Choose **Configuration** → **Environment variables** → **Edit** and add `USER_POOL_ID`, `CLIENT_ID` and `BUCKET` with your noted values, plus `IDENTITY_POOL_ID` with the value `not-yet`. **Save**."
+        },
+        {
+          "text": "Create a test event `sign-in` with your **User email** and **User password**, and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "sign-in",
+            "content": "{\n  \"email\": \"REPLACE_WITH_USER_EMAIL\",\n  \"password\": \"REPLACE_WITH_USER_PASSWORD\"\n}"
+          },
+          "callout": {
+            "kind": "warning",
+            "text": "Use a throwaway password for this lab user only: the test event is stored with the function. You delete both in **Cleanup**."
+          }
+        }
+      ],
+      "verify": "The response shows `idToken` with your `email`, `\"email_verified\": true`, `\"cognito:groups\": [\"premium\"]`, `\"token_use\": \"id\"` and `aud` = your Client ID; `accessToken` with `\"token_use\": \"access\"` and `scope` `aws.cognito.signin.user.admin`; `expiresInSeconds` `3600`; `gotRefreshToken` `true`."
+    },
+    {
+      "id": "identity-pool",
+      "title": "Give each user their own S3 folder with an identity pool",
+      "goal": "Create `lab-cognito-identities` with an authenticated role whose policy allows only the caller's own folder.",
+      "why": "An **identity pool** (federated identities) trades a token from a user pool, Google, Apple, SAML or OIDC provider for temporary AWS credentials via STS, so a mobile or web app can call AWS directly. Each user gets a stable **identity ID**; the policy variable `${cognito-identity.amazonaws.com:sub}` puts it in the IAM policy, so one role serves every user safely.",
+      "steps": [
+        { "text": "Open **Cognito** → **Identity pools** → **Create identity pool**." },
+        {
+          "text": "Enter these values and choose **Create identity pool**.",
+          "fields": [
+            { "field": "User access", "value": "Authenticated access" },
+            { "field": "Authenticated identity sources", "value": "Amazon Cognito user pool" },
+            { "field": "IAM role", "value": "Create a new IAM role → lab-cognito-auth-role" },
+            { "field": "User pool ID", "value": "Your User pool ID" },
+            { "field": "App client ID", "value": "Your Client ID" },
+            { "field": "Role settings", "value": "Use default authenticated role" },
+            { "field": "Identity pool name", "value": "lab-cognito-identities" }
+          ],
+          "callout": {
+            "kind": "note",
+            "text": "**Identity pool ID** — e.g. `us-east-1:1a2b3c4d-…`."
+          }
+        },
+        {
+          "text": "Open **IAM** → **Roles** → `lab-cognito-auth-role` → **Add permissions** → **Create inline policy** → **JSON**, paste this, replace both `REPLACE_WITH_BUCKET_NAME` and save it as `lab-cognito-own-folder`.",
+          "code": {
+            "language": "json",
+            "title": "lab-cognito-own-folder",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ListOwnFolder\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"s3:ListBucket\",\n      \"Resource\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME\",\n      \"Condition\": {\n        \"StringLike\": { \"s3:prefix\": [\"${cognito-identity.amazonaws.com:sub}/*\"] }\n      }\n    },\n    {\n      \"Sid\": \"ReadWriteOwnFiles\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"s3:GetObject\", \"s3:PutObject\"],\n      \"Resource\": \"arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/${cognito-identity.amazonaws.com:sub}/*\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "In `lab-cognito-client`, set the environment variable `IDENTITY_POOL_ID` to your **Identity pool ID**. Create a test event `notes` with your email, password and `\"action\": \"notes\"`, and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "notes",
+            "content": "{\n  \"email\": \"REPLACE_WITH_USER_EMAIL\",\n  \"password\": \"REPLACE_WITH_USER_PASSWORD\",\n  \"action\": \"notes\"\n}"
+          }
+        }
+      ],
+      "verify": "`notes` shows an `identityId` like `us-east-1:…`, `myFiles` with `<identityId>/notes.txt`, and `othersFolder` `AccessDenied`. The bucket now has a folder named after the identity ID; **Identity pools** → `lab-cognito-identities` → **Identity browser** lists that identity."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a tampered token",
+      "goal": "Change the email inside a valid ID token and try to get AWS credentials with it.",
+      "why": "Changing any claim breaks the signature, because the signature covers header and payload and only Cognito holds the private key. Every consumer must verify tokens (signature against the pool's JWKS, `iss`, `aud`/`client_id`, `token_use`, `exp`) before trusting a claim; reading the payload alone proves nothing.",
+      "steps": [
+        {
+          "text": "Create a test event `tamper` like `notes` but with `\"action\": \"tamper\"`, and choose **Test**.",
+          "code": {
+            "language": "json",
+            "title": "tamper",
+            "content": "{\n  \"email\": \"REPLACE_WITH_USER_EMAIL\",\n  \"password\": \"REPLACE_WITH_USER_PASSWORD\",\n  \"action\": \"tamper\"\n}"
+          }
+        },
+        { "text": "Run `sign-in` with a wrong password, too." }
+      ],
+      "verify": "`tamper` fails with `NotAuthorizedException` … `Invalid login token` at `GetId`. The wrong password fails with `NotAuthorizedException: Incorrect username or password.`"
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Pools or the function aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "`InvalidParameterException: USER_PASSWORD_AUTH flow not enabled for this client`.",
+      "cause": "The app client doesn't allow the username-password flow.",
+      "fix": "Edit the app client and select **ALLOW_USER_PASSWORD_AUTH**."
+    },
+    {
+      "symptom": "`UserNotConfirmedException`.",
+      "cause": "The sign-up code wasn't entered.",
+      "fix": "In **Users**, open the user and choose **Actions** → **Confirm account**, or sign up again and enter the code."
+    },
+    {
+      "symptom": "`NotAuthorizedException: Unauthenticated access is not supported` or `Invalid identity pool configuration` at `GetId`.",
+      "cause": "The identity pool's provider has another user pool ID or client ID.",
+      "fix": "Edit the identity pool's user pool provider with your exact **User pool ID** and **Client ID**."
+    },
+    {
+      "symptom": "`AccessDenied` on `PutObject` for the user's own folder.",
+      "cause": "The inline policy has the wrong bucket name, or it was attached to another role.",
+      "fix": "Check `lab-cognito-own-folder` is on `lab-cognito-auth-role` and the bucket name matches."
+    },
+    {
+      "symptom": "Saving the inline policy fails with a JSON error.",
+      "cause": "The pasted JSON was changed.",
+      "fix": "Paste it again and replace only `REPLACE_WITH_BUCKET_NAME` (keep the `${...}` variables)."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**Lambda**: delete `lab-cognito-client` (its test events, with the password, go with it). **CloudWatch** → **Log groups**: delete `/aws/lambda/lab-cognito-client`."
+    },
+    { "text": "**Cognito** → **Identity pools**: select `lab-cognito-identities` → **Delete**." },
+    {
+      "text": "**Cognito** → **User pools**: select your pool → **Delete**; if asked, first turn off **Deletion protection** in its **Settings**, and delete its managed login domain under **Domain** → **Actions** → **Delete Cognito domain**."
+    },
+    { "text": "**S3**: empty and delete your `lab-cognito-notes-` bucket." },
+    {
+      "text": "**IAM** → **Roles**: delete `lab-cognito-auth-role` and the role starting with `lab-cognito-client-role-` (and its `AWSLambdaBasicExecutionRole-` policy)."
+    },
+    {
+      "text": "Search for `lab-cognito` in Cognito, Lambda, S3, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Cognito user pool",
+      "usage": "1 user, a few sign-ins",
+      "freeTier": true,
+      "cost": "$0.00 — up to 10,000 monthly active users free (Lite and Essentials tiers)"
+    },
+    {
+      "service": "Cognito identity pool",
+      "usage": "1 identity, a few credential requests",
+      "freeTier": true,
+      "cost": "$0.00 — identity pools are free"
+    },
+    {
+      "service": "AWS Lambda and Amazon S3",
+      "usage": "A few invocations and requests",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "A mobile app must upload photos directly to S3, each user only into their own folder. What do you combine?",
+      "answer": "A user pool for sign-in, an identity pool for temporary credentials, and an IAM policy using `${cognito-identity.amazonaws.com:sub}` in the resource."
+    },
+    {
+      "question": "Which token should an API Gateway authorizer check, and which claim tells you it's that kind?",
+      "answer": "Usually the access token (`token_use` = `access`, with scopes); the ID token (`token_use` = `id`) is for the client to learn who the user is."
+    },
+    {
+      "question": "User pool vs identity pool: which one issues JWTs, and which one issues AWS credentials?",
+      "answer": "User pools issue JWTs (authentication); identity pools issue temporary AWS credentials (authorization to AWS services)."
+    },
+    {
+      "question": "Users must sign in with their company's Okta accounts. Where do you configure that?",
+      "answer": "Add Okta as a SAML or OIDC identity provider in the user pool (federation), and enable it on the app client and managed login."
+    },
+    {
+      "question": "The ID token expired after an hour. How does the app continue without asking for the password?",
+      "answer": "It uses the refresh token (valid 30 days by default) with the `REFRESH_TOKEN_AUTH` flow to get new ID and access tokens."
+    }
+  ],
+  "extensions": [
+    "Add Google as a social identity provider in the user pool and sign in with it on the managed login page.",
+    "Protect an API Gateway method with a **Cognito user pool authorizer** and call it with the access token.",
+    "Use a **Pre token generation** Lambda trigger to add a custom claim such as `plan` to the ID token."
+  ]
+}

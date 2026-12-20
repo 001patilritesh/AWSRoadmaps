@@ -1,0 +1,290 @@
+{
+  "service": "cdk",
+  "title": "AWS CDK — A TypeScript stack with a custom construct, synth, diff and deploy",
+  "level": "intermediate",
+  "durationMinutes": 70,
+  "estimatedCost": "Under $0.01 if you clean up the same day (a bucket and a function in the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A restaurant group keeps menu files in S3 and needs a small function that lists them. Instead of writing CloudFormation by hand, you'll define the infrastructure in TypeScript with the AWS CDK: a bucket, and a reusable construct that bundles a function, its permissions and a function URL. You'll synthesize the CloudFormation it produces, bootstrap the account, diff and deploy, and then see how renaming a construct would replace the bucket.",
+    "learn": [
+      "Create a CDK app and know its parts: app, stacks, constructs",
+      "Use L2 constructs and grants (`bucket.grantRead(fn)`)",
+      "Write your own construct to package a reusable pattern",
+      "Read the template produced by `cdk synth`",
+      "Bootstrap an environment and deploy with `cdk deploy`",
+      "Preview changes with `cdk diff`, and know why logical IDs matter"
+    ],
+    "services": [
+      {
+        "name": "AWS CDK",
+        "role": "Defines the stack in TypeScript and synthesizes CloudFormation"
+      },
+      {
+        "name": "AWS CloudFormation",
+        "role": "Deploys the synthesized `LabCdkStack` and the `CDKToolkit` bootstrap stack"
+      },
+      { "name": "Amazon S3 and AWS Lambda", "role": "The menu bucket and the reader function" },
+      { "name": "AWS CloudShell", "role": "Runs Node.js, npm and the CDK CLI" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/cdk/architecture.png",
+      "alt": "TypeScript code in CloudShell is synthesized by the CDK into a CloudFormation template, which cdk deploy sends through the CDKToolkit bootstrap resources to create LabCdkStack with the menu bucket and the MenuReader construct's function; renaming the bucket's construct ID would replace the bucket."
+    },
+    "nodes": [
+      {
+        "id": "learner",
+        "label": "You\n(TypeScript in CloudShell)",
+        "diagramIcon": "onprem.client.User"
+      },
+      {
+        "id": "cdk",
+        "label": "cdk synth / diff / deploy",
+        "icon": "cdk",
+        "diagramIcon": "aws.devtools.CloudDevelopmentKit",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "toolkit",
+        "label": "CDKToolkit\n(bootstrap stack)",
+        "icon": "cloudformation",
+        "diagramIcon": "aws.management.CloudformationStack",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "stack",
+        "label": "LabCdkStack",
+        "icon": "cloudformation",
+        "diagramIcon": "aws.management.CloudformationStack",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "bucket",
+        "label": "MenuBucket",
+        "icon": "s3",
+        "group": ["AWS Cloud — us-east-1", "LabCdkStack resources"]
+      },
+      {
+        "id": "fn",
+        "label": "MenuReader construct\n(function + URL + grant)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1", "LabCdkStack resources"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "cdk", "label": "Code" },
+      { "from": "cdk", "to": "toolkit", "label": "Assets, roles" },
+      { "from": "cdk", "to": "stack", "label": "Template" },
+      { "from": "fn", "to": "bucket", "label": "ListBucket (grantRead)" },
+      {
+        "from": "cdk",
+        "to": "learner",
+        "label": "New construct ID: bucket replaced",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to CloudFormation, S3, Lambda, IAM, ECR and SSM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "The CDK is a developer tool, so you'll write code and run commands, but only in **AWS CloudShell**, which has Node.js and npm.",
+    "Every resource in this lab is named `lab-cdk`/`LabCdk` or created by the CDK bootstrap (`CDKToolkit`), so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "init",
+      "title": "Create a CDK app",
+      "goal": "Generate a TypeScript CDK project named `lab-cdk` in CloudShell.",
+      "why": "A CDK **app** contains one or more **stacks** (each becomes a CloudFormation stack), and each stack is a tree of **constructs**. **L1** constructs (`CfnBucket`) map one-to-one to CloudFormation; **L2** (`Bucket`) add sensible defaults and helper methods; **L3** patterns combine several resources.",
+      "steps": [
+        { "text": "Open **CloudShell**." },
+        {
+          "text": "Create the project (this downloads the CDK and installs dependencies; it takes a minute or two).",
+          "code": {
+            "language": "bash",
+            "title": "cdk init",
+            "content": "mkdir -p ~/lab-cdk && cd ~/lab-cdk\nnpx --yes aws-cdk@2 init app --language typescript\nnpx cdk --version\nls bin lib"
+          }
+        }
+      ],
+      "verify": "`init` ends with `All done!`, `cdk --version` prints `2.x`, and the project has `bin/lab-cdk.ts` (the app) and `lib/lab-cdk-stack.ts` (the `LabCdkStack` class)."
+    },
+    {
+      "id": "stack-code",
+      "title": "Write the stack and a custom construct",
+      "goal": "Define a bucket and a `MenuReader` construct with a function, a read grant and a function URL.",
+      "why": "A construct is just a class: anything you build often (a function with its permissions and alarms, for example) can be packaged and shared. `grantRead` writes the least-privilege IAM policy for you; `removalPolicy` and `autoDeleteObjects` decide what happens to the bucket when the stack is deleted.",
+      "steps": [
+        {
+          "text": "Replace `lib/lab-cdk-stack.ts` with this code.",
+          "code": {
+            "language": "bash",
+            "title": "lib/lab-cdk-stack.ts",
+            "content": "cat > ~/lab-cdk/lib/lab-cdk-stack.ts <<'EOF'\nimport * as cdk from \"aws-cdk-lib\";\nimport * as lambda from \"aws-cdk-lib/aws-lambda\";\nimport * as s3 from \"aws-cdk-lib/aws-s3\";\nimport { Construct } from \"constructs\";\n\n/** A reusable construct: a function that lists a bucket, with a read grant and an IAM-protected URL. */\nexport class MenuReader extends Construct {\n  public readonly url: lambda.FunctionUrl;\n\n  constructor(scope: Construct, id: string, props: { bucket: s3.IBucket }) {\n    super(scope, id);\n    const fn = new lambda.Function(this, \"Fn\", {\n      runtime: lambda.Runtime.PYTHON_3_13,\n      handler: \"index.handler\",\n      code: lambda.Code.fromInline(`\nimport os, boto3\n\ndef handler(event, context):\n    objects = boto3.client(\"s3\").list_objects_v2(Bucket=os.environ[\"BUCKET\"]).get(\"Contents\", [])\n    return {\"files\": [o[\"Key\"] for o in objects]}\n`),\n      environment: { BUCKET: props.bucket.bucketName },\n    });\n    props.bucket.grantRead(fn);\n    this.url = fn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.AWS_IAM });\n  }\n}\n\nexport class LabCdkStack extends cdk.Stack {\n  constructor(scope: Construct, id: string, props?: cdk.StackProps) {\n    super(scope, id, props);\n    const bucket = new s3.Bucket(this, \"MenuBucket\", {\n      enforceSSL: true,\n      removalPolicy: cdk.RemovalPolicy.DESTROY,\n      autoDeleteObjects: true,\n    });\n    const reader = new MenuReader(this, \"MenuReader\", { bucket });\n    new cdk.CfnOutput(this, \"BucketName\", { value: bucket.bucketName });\n    new cdk.CfnOutput(this, \"ReaderUrl\", { value: reader.url.url });\n  }\n}\nEOF"
+          }
+        },
+        {
+          "text": "Synthesize and look at the result.",
+          "code": {
+            "language": "bash",
+            "title": "cdk synth",
+            "content": "cd ~/lab-cdk\nnpx cdk synth > /dev/null\nls cdk.out\ngrep -c '\"Type\": \"AWS::' cdk.out/LabCdkStack.template.json\ngrep -A12 '\"PolicyDocument\"' cdk.out/LabCdkStack.template.json | head -30"
+          }
+        }
+      ],
+      "verify": "`cdk synth` succeeds and writes `cdk.out/LabCdkStack.template.json`. The template has roughly 10 resources from about 30 lines of code (bucket, bucket policy, role, policy, function, URL, and the auto-delete custom resource), and the generated policy allows `s3:GetObject*`, `s3:GetBucket*` and `s3:List*` on the bucket only."
+    },
+    {
+      "id": "deploy",
+      "title": "Bootstrap and deploy",
+      "goal": "Bootstrap the account and region, deploy `LabCdkStack`, upload a file and test the function.",
+      "why": "**Bootstrapping** creates the `CDKToolkit` stack: an S3 bucket and ECR repository for assets (code, images) and the roles `cdk deploy` uses. It's done once per account and region. `cdk deploy` uploads assets, shows IAM changes for approval and deploys through CloudFormation.",
+      "steps": [
+        {
+          "text": "Bootstrap and deploy (answer `y` when asked to approve the IAM changes).",
+          "code": {
+            "language": "bash",
+            "title": "Deploy",
+            "content": "cd ~/lab-cdk\nnpx cdk bootstrap\nnpx cdk deploy"
+          }
+        },
+        {
+          "text": "Open **S3** → the bucket named in the `BucketName` output (`labcdkstack-menubucket…`) and upload any small file, for example `menu-monday.txt`."
+        },
+        {
+          "text": "Open **Lambda** → the function whose name starts with `LabCdkStack-MenuReaderFn` → **Test** with the default event."
+        }
+      ],
+      "verify": "`cdk deploy` prints `✅ LabCdkStack` and the outputs `BucketName` and `ReaderUrl`; **CloudFormation** shows `CDKToolkit` and `LabCdkStack` as `CREATE_COMPLETE`; the test returns `{\"files\": [\"menu-monday.txt\"]}`."
+    },
+    {
+      "id": "diff",
+      "title": "Change the stack and review with cdk diff",
+      "goal": "Turn on versioning and see the change before deploying it.",
+      "why": "`cdk diff` compares your code's synthesized template with the deployed one: resource changes, IAM and security group changes, and whether a change is an update in place or a replacement. It's the CDK's equivalent of a change set review.",
+      "steps": [
+        {
+          "text": "Add `versioned: true,` to the bucket's properties and diff.",
+          "code": {
+            "language": "bash",
+            "title": "Versioning",
+            "content": "cd ~/lab-cdk\nsed -i 's/enforceSSL: true,/enforceSSL: true,\\n      versioned: true,/' lib/lab-cdk-stack.ts\nnpx cdk diff\nnpx cdk deploy"
+          }
+        }
+      ],
+      "verify": "`cdk diff` shows `[~] AWS::S3::Bucket MenuBucket` with `VersioningConfiguration` added (an update, no replacement), and after deploying the bucket's **Properties** show **Bucket Versioning** `Enabled`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: rename a construct",
+      "goal": "Change the bucket's construct ID and see that the CDK would delete it and create a new one.",
+      "why": "CloudFormation identifies resources by **logical ID**, which the CDK derives from the construct path (`MenuBucket` plus a hash). Renaming a construct or moving it in the tree changes the logical ID, so the old resource is deleted and a new one created: data loss for a bucket or table. Always read `cdk diff` for `[-]`/`[+]` pairs, and keep IDs of stateful resources stable.",
+      "steps": [
+        {
+          "text": "Rename the construct ID and diff, without deploying.",
+          "code": {
+            "language": "bash",
+            "title": "Rename",
+            "content": "cd ~/lab-cdk\nsed -i 's/\"MenuBucket\"/\"MenuFiles\"/' lib/lab-cdk-stack.ts\nnpx cdk diff 2>&1 | grep -E 'MenuBucket|MenuFiles'"
+          }
+        },
+        {
+          "text": "Undo the rename and confirm the diff is clean.",
+          "code": {
+            "language": "bash",
+            "title": "Undo",
+            "content": "sed -i 's/\"MenuFiles\"/\"MenuBucket\"/' lib/lab-cdk-stack.ts\nnpx cdk diff"
+          }
+        }
+      ],
+      "verify": "The diff shows `[-] AWS::S3::Bucket MenuBucket… destroy` and `[+] AWS::S3::Bucket MenuFiles…`, along with changes to the policy and function that reference it. After the undo, `cdk diff` reports `There were no differences`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "`cdk deploy` fails with `This stack uses assets, so the toolkit stack must be deployed` or `SSM parameter /cdk-bootstrap/hnb659fds/version not found`.",
+      "cause": "The account and region aren't bootstrapped.",
+      "fix": "Run `npx cdk bootstrap` in us-east-1 first."
+    },
+    {
+      "symptom": "`npm` fails with `ENOSPC` or CloudShell runs out of space.",
+      "cause": "`node_modules` and Docker images fill CloudShell's 1 GB home folder.",
+      "fix": "Remove other projects (`rm -rf ~/lab-*` you don't need) and run `docker system prune -af`."
+    },
+    {
+      "symptom": "TypeScript error `Property 'PYTHON_3_13' does not exist`.",
+      "cause": "An old `aws-cdk-lib` version was installed.",
+      "fix": "Run `npm install aws-cdk-lib@latest` in `~/lab-cdk` and synth again."
+    },
+    {
+      "symptom": "The function test returns `AccessDenied` on `ListObjectsV2`.",
+      "cause": "The grant line was removed, or the deploy didn't finish.",
+      "fix": "Keep `props.bucket.grantRead(fn);` and run `npx cdk deploy` again."
+    },
+    {
+      "symptom": "`cdk diff` shows unexpected changes to the custom resource or asset hashes.",
+      "cause": "CDK version or code asset changes.",
+      "fix": "That's expected after upgrades; focus on `[-]` replacements of stateful resources."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "Destroy the stack (answer `y`). The bucket is emptied and deleted because of `autoDeleteObjects` and `RemovalPolicy.DESTROY`.",
+      "code": {
+        "language": "bash",
+        "title": "Destroy",
+        "content": "cd ~/lab-cdk\nnpx cdk destroy\ncd ~ && rm -rf ~/lab-cdk"
+      }
+    },
+    {
+      "text": "If you don't use the CDK otherwise in this account and region, empty the bootstrap bucket `cdk-hnb659fds-assets-<account ID>-us-east-1` in S3 (delete all versions), then delete the `CDKToolkit` stack in CloudFormation."
+    },
+    {
+      "text": "Search for `LabCdk` and `lab-cdk` in CloudFormation, S3 and Lambda to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Amazon S3 and AWS Lambda",
+      "usage": "1 small bucket, a few invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier"
+    },
+    {
+      "service": "CDK bootstrap resources",
+      "usage": "1 S3 bucket (a few KB of assets), 1 empty ECR repository, SSM parameter",
+      "freeTier": true,
+      "cost": "Under $0.01"
+    },
+    { "service": "AWS CloudFormation", "usage": "2 stacks", "freeTier": true, "cost": "$0.00" }
+  ],
+  "quiz": [
+    {
+      "question": "What does `cdk synth` produce?",
+      "answer": "A CloudFormation template (and asset manifests) in `cdk.out` for each stack; nothing is deployed."
+    },
+    {
+      "question": "What does `cdk bootstrap` create and why?",
+      "answer": "The `CDKToolkit` stack: an S3 bucket and ECR repository for assets and IAM roles used by deployments; needed once per account and region before deploying stacks with assets."
+    },
+    {
+      "question": "Difference between L1, L2 and L3 constructs?",
+      "answer": "L1 (`Cfn…`) map directly to CloudFormation resources; L2 add defaults and methods such as grants; L3 patterns combine several resources into a solution."
+    },
+    {
+      "question": "Why is renaming a construct that holds a database dangerous?",
+      "answer": "Its logical ID changes, so CloudFormation deletes the old resource and creates a new one; check `cdk diff` and keep stateful IDs stable."
+    },
+    {
+      "question": "How do you give a function read access to a bucket in the CDK without writing a policy?",
+      "answer": "`bucket.grantRead(fn)`, which adds a least-privilege statement to the function's role."
+    }
+  ],
+  "extensions": [
+    "Add a second stack in `bin/lab-cdk.ts` for a `prod` environment with a different bucket setting, and deploy only one with `npx cdk deploy LabCdkStack`.",
+    "Write a unit test with `aws-cdk-lib/assertions` that checks the bucket is versioned (`npm test`).",
+    "Replace the inline code with `lambda.Code.fromAsset` and see the asset uploaded to the bootstrap bucket."
+  ]
+}

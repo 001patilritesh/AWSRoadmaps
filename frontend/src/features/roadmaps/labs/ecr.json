@@ -1,0 +1,313 @@
+{
+  "service": "ecr",
+  "title": "Amazon ECR — A private image repository with immutable tags, scanning and lifecycle rules",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.01 if you clean up the same day (a few small images)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A café chain ships its menu website as a container image. You'll create the private ECR repository its pipeline pushes to: tags can't be overwritten, every push is scanned for known vulnerabilities, and a lifecycle policy keeps only the latest releases. You'll build and push images from CloudShell, read the scan findings, preview what the lifecycle policy would delete, and see an overwrite blocked.",
+    "learn": [
+      "Create a private repository with tag immutability and encryption",
+      "Authenticate Docker to ECR and push and pull images",
+      "Tag images by version, and know why `latest` is risky",
+      "Read basic scan-on-push findings and know enhanced scanning",
+      "Write and preview lifecycle policy rules",
+      "Know repository policies, replication and pull-through cache"
+    ],
+    "services": [
+      { "name": "Amazon ECR", "role": "The private repository, scans and lifecycle policy" },
+      { "name": "AWS CloudShell", "role": "Builds and pushes the images with Docker" },
+      { "name": "Amazon ECR Public", "role": "Source of the nginx base image" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/ecr/architecture.png",
+      "alt": "CloudShell pulls the nginx base image from ECR Public, builds the menu image and pushes version tags to the private repository; ECR scans each push and the lifecycle policy expires old images; pushing an existing tag is rejected."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "cloudshell",
+        "label": "CloudShell\n(docker build / push)",
+        "icon": "cloudshell",
+        "diagramIcon": "aws.devtools.Cloudshell",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "public",
+        "label": "ECR Public\nnginx base image",
+        "icon": "ecr",
+        "diagramIcon": "aws.compute.EC2ContainerRegistryRegistry",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "repo",
+        "label": "lab-ecr-menu\n(immutable tags, scan on push)",
+        "icon": "ecr",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "lifecycle",
+        "label": "Lifecycle policy\n(keep 3 releases)",
+        "icon": "ecr",
+        "diagramIcon": "aws.compute.EC2ContainerRegistryImage",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "cloudshell", "label": "Commands" },
+      { "from": "public", "to": "cloudshell", "label": "Pull base image" },
+      { "from": "cloudshell", "to": "repo", "label": "docker push v1.0.0 …" },
+      { "from": "repo", "to": "lifecycle", "label": "Expire old images", "kind": "logs" },
+      {
+        "from": "repo",
+        "to": "cloudshell",
+        "label": "Tag exists: push rejected",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to ECR and CloudShell).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Repositories are regional.",
+    "Building images needs Docker commands, typed only in **AWS CloudShell** inside the console (Docker is available there in us-east-1).",
+    "Every resource in this lab is named `lab-ecr` or starts with `lab-ecr-`, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "repository",
+      "title": "Create the private repository",
+      "goal": "Create `lab-ecr-menu` with immutable tags and scan on push.",
+      "why": "A repository holds images addressed by **tag** (a movable name like `v1.2.0`) and **digest** (`sha256:…`, the content hash, which never changes). **Tag immutability** stops anyone from pushing a different image under an existing tag, so `v1.0.0` always means the same bits. Images are encrypted at rest (AES-256 by default, or KMS).",
+      "steps": [
+        {
+          "text": "Open **Elastic Container Registry** → **Private registry** → **Repositories** → **Create repository**."
+        },
+        {
+          "text": "Enter these values and choose **Create**.",
+          "fields": [
+            { "field": "Repository name", "value": "lab-ecr-menu" },
+            { "field": "Image tag mutability", "value": "Immutable" },
+            { "field": "Encryption configuration", "value": "AES-256" },
+            { "field": "Scan on push (if shown here)", "value": "Enabled" }
+          ]
+        },
+        {
+          "text": "Open **Private registry** → **Settings** → **Scanning** (Feature type **Basic**) and check there is a scan-on-push filter that matches all repositories, or add one: **Add filter** `lab-ecr-*` with **Scan on push** → **Save**.",
+          "callout": {
+            "kind": "tip",
+            "text": "Basic scanning is free. Enhanced scanning uses Amazon Inspector, scans continuously and also covers language packages, for a fee."
+          }
+        }
+      ],
+      "verify": "The repository list shows `lab-ecr-menu` with **Tag immutability** `Immutable`, and its URI `ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/lab-ecr-menu`."
+    },
+    {
+      "id": "push",
+      "title": "Build and push the first image",
+      "goal": "Build the menu image on an older nginx base and push it as `v1.0.0`.",
+      "why": "Docker authenticates to ECR with a 12-hour token from `aws ecr get-login-password`; IAM decides who may push and pull. Using version tags (and the digest when deploying) makes rollbacks exact; `latest` changes under your feet.",
+      "steps": [
+        { "text": "Open **CloudShell** and wait for the prompt." },
+        {
+          "text": "Create the website and its Dockerfile.",
+          "code": {
+            "language": "bash",
+            "title": "Menu image",
+            "content": "mkdir -p ~/lab-ecr && cd ~/lab-ecr\necho '<h1>Café menu</h1><p>Flat white 3.20</p>' > index.html\ncat > Dockerfile <<'EOF'\nFROM public.ecr.aws/docker/library/nginx:1.20-alpine\nCOPY index.html /usr/share/nginx/html/index.html\nEOF"
+          }
+        },
+        {
+          "text": "Log in, build, tag and push.",
+          "code": {
+            "language": "bash",
+            "title": "Push v1.0.0",
+            "content": "ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)\nREPO=$ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/lab-ecr-menu\naws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com\ndocker build -t $REPO:v1.0.0 .\ndocker push $REPO:v1.0.0\necho \"export REPO=$REPO\" >> ~/.bashrc"
+          }
+        }
+      ],
+      "verify": "`docker login` prints `Login Succeeded` and the push ends with `v1.0.0: digest: sha256:… size: …`. In the console, `lab-ecr-menu` → **Images** lists tag `v1.0.0` with its digest and size."
+    },
+    {
+      "id": "scan",
+      "title": "Read the scan findings",
+      "goal": "Open the vulnerability findings for `v1.0.0`.",
+      "why": "**Basic scanning** checks the operating-system packages in the image against a CVE database at push time (or on demand). Findings have a severity, the affected package and a fixed version. An old base image like nginx 1.20 carries many known issues; rebuilding on a current base clears most of them.",
+      "steps": [
+        {
+          "text": "In `lab-ecr-menu` → **Images**, wait for **Scan status** `Complete` (under a minute), then choose **See findings** (or open the image → **Vulnerabilities**)."
+        },
+        { "text": "Sort by **Severity** and open one finding." },
+        {
+          "text": "In CloudShell, rebuild on a current base and push `v1.1.0`, then compare its findings.",
+          "code": {
+            "language": "bash",
+            "title": "Current base, v1.1.0",
+            "content": "cd ~/lab-ecr\nsed -i 's#nginx:1.20-alpine#nginx:stable-alpine#' Dockerfile\ndocker build -t $REPO:v1.1.0 .\ndocker push $REPO:v1.1.0"
+          }
+        }
+      ],
+      "verify": "`v1.0.0` shows a list of findings with severities such as `HIGH` and `MEDIUM` in packages like `openssl` or `libxml2`, each with a CVE ID; `v1.1.0` shows far fewer or none."
+    },
+    {
+      "id": "lifecycle",
+      "title": "Keep only the latest releases with a lifecycle policy",
+      "goal": "Push two more versions, add rules that keep 3 `v` images and expire untagged ones, and preview them.",
+      "why": "Old images cost storage and clutter the repository. **Lifecycle policy** rules select images by tag status and prefix, then by count or age, and ECR expires them within about 24 hours. Rules are evaluated by priority, and each image is matched by at most one rule. The **preview** (dry run) shows what would be removed before anything is.",
+      "steps": [
+        {
+          "text": "Push two more versions.",
+          "code": {
+            "language": "bash",
+            "title": "v1.2.0 and v1.3.0",
+            "content": "cd ~/lab-ecr\nfor v in 1.2.0 1.3.0; do\n  echo \"<h1>Café menu</h1><p>Release $v</p>\" > index.html\n  docker build -t $REPO:v$v . && docker push $REPO:v$v\ndone"
+          }
+        },
+        {
+          "text": "In `lab-ecr-menu`, choose **Lifecycle policy** (left menu or **Actions**) → **Create rule**."
+        },
+        {
+          "text": "Create rule 1 and **Save**.",
+          "fields": [
+            { "field": "Rule priority", "value": "1" },
+            { "field": "Rule description", "value": "Expire untagged images after 1 day" },
+            { "field": "Image status", "value": "Untagged" },
+            { "field": "Match criteria", "value": "Since image pushed — 1 days" }
+          ]
+        },
+        {
+          "text": "Create rule 2 and **Save**.",
+          "fields": [
+            { "field": "Rule priority", "value": "2" },
+            { "field": "Rule description", "value": "Keep the 3 newest releases" },
+            { "field": "Image status", "value": "Tagged (prefix matching)" },
+            { "field": "Image tag prefixes", "value": "v" },
+            { "field": "Match criteria", "value": "Image count more than 3" }
+          ]
+        },
+        {
+          "text": "Choose **Edit test rules** / **Preview** (the lifecycle policy preview), **Save and run test**, and view the results."
+        }
+      ],
+      "verify": "The preview lists exactly one image to expire, `v1.0.0` (the oldest of the four `v` tags), under rule 2. The policy's **JSON** view shows both rules with `tagStatus`, `tagPrefixList`, `countType` and `action` `expire`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: overwrite a release",
+      "goal": "Push a different image under the existing tag `v1.3.0`.",
+      "why": "With mutable tags, a hurried fix pushed as the same version silently changes what production pulls on its next scale-out. Immutability turns that into a loud error; you publish `v1.3.1` instead, and deployments that pin the digest are protected either way.",
+      "steps": [
+        {
+          "text": "Build a hotfix but tag it `v1.3.0`, and push.",
+          "code": {
+            "language": "bash",
+            "title": "Overwrite attempt",
+            "content": "cd ~/lab-ecr\necho '<h1>Café menu</h1><p>Hotfix</p>' > index.html\ndocker build -t $REPO:v1.3.0 . && docker push $REPO:v1.3.0"
+          }
+        },
+        {
+          "text": "Push it properly as a new version.",
+          "code": {
+            "language": "bash",
+            "title": "v1.3.1",
+            "content": "docker tag $REPO:v1.3.0 $REPO:v1.3.1\ndocker push $REPO:v1.3.1"
+          }
+        }
+      ],
+      "verify": "The first push fails with `tag invalid: The image tag 'v1.3.0' already exists in the 'lab-ecr-menu' repository and cannot be overwritten because the repository is immutable`. `v1.3.1` pushes fine and appears in **Images**."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "`docker: command not found` or `Cannot connect to the Docker daemon` in CloudShell.",
+      "cause": "Docker isn't available in this CloudShell region or the environment needs a restart.",
+      "fix": "Use **US East (N. Virginia)** and choose **Actions** → **Restart** in CloudShell."
+    },
+    {
+      "symptom": "`no basic auth credentials` or `denied: Your authorization token has expired` on push.",
+      "cause": "Docker isn't logged in to your registry, or the 12-hour token expired.",
+      "fix": "Run the `aws ecr get-login-password … | docker login …` line again."
+    },
+    {
+      "symptom": "`name unknown: The repository with name 'lab-ecr-menu' does not exist`.",
+      "cause": "The repository is in another region, or `$REPO` is empty after a CloudShell restart.",
+      "fix": "Run `source ~/.bashrc` and check `echo $REPO`; create the repository in us-east-1."
+    },
+    {
+      "symptom": "No scan findings and scan status stays empty.",
+      "cause": "Scan on push isn't configured for the repository.",
+      "fix": "Select the image and choose **Scan** to scan it on demand, and add a scan-on-push filter in **Settings** → **Scanning**."
+    },
+    {
+      "symptom": "CloudShell runs out of disk space while building.",
+      "cause": "Docker images fill CloudShell's limited storage.",
+      "fix": "Run `docker system prune -af` and build again."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**ECR** → **Repositories**: select `lab-ecr-menu` → **Delete**, type `delete` and confirm (its images, lifecycle policy and scan results go with it)."
+    },
+    {
+      "text": "If you added a scanning filter `lab-ecr-*`, remove it in **Private registry** → **Settings** → **Scanning**."
+    },
+    {
+      "text": "In CloudShell, remove local files and images.",
+      "code": {
+        "language": "bash",
+        "title": "Clean CloudShell",
+        "content": "rm -rf ~/lab-ecr\ndocker system prune -af\nsed -i '/lab-ecr-menu/d' ~/.bashrc"
+      }
+    },
+    { "text": "Search for `lab-ecr` in ECR to confirm nothing is left." }
+  ],
+  "cost": [
+    {
+      "service": "Amazon ECR storage",
+      "usage": "5 images of about 10 MB for a few hours",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (500 MB a month for private repositories), otherwise $0.10 per GB-month"
+    },
+    {
+      "service": "ECR basic scanning",
+      "usage": "A few scans",
+      "freeTier": true,
+      "cost": "$0.00 — basic scanning is free"
+    },
+    {
+      "service": "AWS CloudShell and data transfer",
+      "usage": "Pushes within us-east-1",
+      "freeTier": true,
+      "cost": "$0.00"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "How do you guarantee that a tag such as `v2.0.1` always refers to the same image?",
+      "answer": "Turn on tag immutability for the repository (and deploy by digest for extra safety)."
+    },
+    {
+      "question": "A repository grows forever with build images. What do you add?",
+      "answer": "A lifecycle policy, e.g. expire untagged images after a few days and keep only the N newest images with a given tag prefix."
+    },
+    {
+      "question": "What do you run before `docker push` to ECR, and how long is it valid?",
+      "answer": "`aws ecr get-login-password | docker login --username AWS --password-stdin <registry>`; the token lasts 12 hours."
+    },
+    {
+      "question": "Basic or enhanced scanning to also find vulnerable Python packages and rescan when new CVEs appear?",
+      "answer": "Enhanced scanning (Amazon Inspector): continuous, and covers OS and programming-language packages."
+    },
+    {
+      "question": "Another AWS account must pull your images. What do you configure?",
+      "answer": "A repository policy allowing that account's principals `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` (and they need `ecr:GetAuthorizationToken`), or cross-account replication."
+    }
+  ],
+  "extensions": [
+    "Add a **pull through cache** rule for ECR Public and pull nginx through your own registry.",
+    "Set up **cross-region replication** to us-west-2 and push a new tag.",
+    "Use the `lab-ecr-menu:v1.3.1` image in an ECS task definition (see the ECS lab)."
+  ]
+}

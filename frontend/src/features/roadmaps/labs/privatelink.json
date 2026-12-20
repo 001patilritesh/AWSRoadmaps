@@ -1,0 +1,297 @@
+{
+  "service": "privatelink",
+  "title": "AWS PrivateLink — An interface endpoint that lets a private function reach an AWS API",
+  "level": "intermediate",
+  "durationMinutes": 60,
+  "estimatedCost": "Under $0.05 if you clean up the same day (an interface endpoint in 2 AZs is billed by the hour)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A clinic's scheduling function runs inside a VPC with no internet access, as its security policy requires, but it needs configuration from Systems Manager Parameter Store. You'll watch the function time out trying to reach the public SSM endpoint, add an interface VPC endpoint (PrivateLink) with private DNS, see the same SDK call succeed over a private IP address, and then restrict what can pass through the endpoint with an endpoint policy.",
+    "learn": [
+      "Know why a function in a VPC can't reach AWS APIs without a NAT gateway or endpoint",
+      "Create an interface VPC endpoint with private DNS and a security group",
+      "See the service's public name resolve to private IPs in your VPC",
+      "Restrict an endpoint with an endpoint policy",
+      "Compare interface endpoints with gateway endpoints and NAT gateways",
+      "Know that PrivateLink also serves Bedrock, your own services and SaaS"
+    ],
+    "services": [
+      {
+        "name": "AWS PrivateLink (interface VPC endpoint)",
+        "role": "Private path from the VPC to the SSM API"
+      },
+      { "name": "AWS Lambda", "role": "The scheduling function attached to the VPC" },
+      {
+        "name": "AWS Systems Manager Parameter Store",
+        "role": "The configuration the function reads"
+      },
+      {
+        "name": "Amazon VPC",
+        "role": "Subnets, security groups and the endpoint's network interfaces"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/privatelink/architecture.png",
+      "alt": "The scheduling function in the default VPC resolves ssm.us-east-1.amazonaws.com to the private IPs of the interface endpoint, whose network interfaces in two subnets carry the call to the SSM service; parameters outside the endpoint policy are denied."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(test events)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "fn",
+        "label": "lab-privatelink-scheduler\n(lab-privatelink-fn-sg)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "endpoint",
+        "label": "lab-privatelink-ssm\n(ENIs in 1a, 1b; private DNS)",
+        "icon": "privatelink",
+        "diagramIcon": "aws.network.Privatelink",
+        "group": ["AWS Cloud — us-east-1", "Default VPC"]
+      },
+      {
+        "id": "ssm",
+        "label": "Parameter Store\n/lab-privatelink/*",
+        "icon": "ssm",
+        "diagramIcon": "aws.management.SystemsManagerParameterStore",
+        "group": ["AWS Cloud — us-east-1"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "fn", "label": "Test event" },
+      { "from": "fn", "to": "endpoint", "label": "HTTPS 443 to private IP" },
+      { "from": "endpoint", "to": "ssm", "label": "GetParameter (over AWS network)" },
+      {
+        "from": "endpoint",
+        "to": "fn",
+        "label": "Outside endpoint policy: denied",
+        "kind": "failure"
+      }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to VPC, Lambda, Systems Manager and IAM).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right. Check the region before every task.",
+    "The account's **default VPC** in us-east-1, with its default subnets and DNS hostnames and DNS resolution turned on (they are by default).",
+    "Every resource in this lab is named `lab-privatelink` or starts with `lab-privatelink-` or `/lab-privatelink/`, so you can find and delete them all at the end.",
+    "An interface endpoint costs about $0.01 per hour per Availability Zone. Do the **Cleanup** section the same day."
+  ],
+  "tasks": [
+    {
+      "id": "parameters-and-groups",
+      "title": "Create the parameters and security groups",
+      "goal": "Create two parameters and the security groups for the function and the endpoint.",
+      "why": "An interface endpoint is a set of network interfaces in your subnets, so it has a **security group** like any instance: it must accept HTTPS (443) from the clients. The function's own group needs no inbound rules.",
+      "steps": [
+        {
+          "text": "Open **Systems Manager** → **Parameter Store** → **Create parameter** and create two **String** parameters: `/lab-privatelink/allowed/opening-hours` = `Mon-Fri 08:00-18:00` and `/lab-privatelink/secret-area/staff-rota` = `Dr Lee on call`."
+        },
+        {
+          "text": "Open **EC2** → **Security Groups** → **Create security group**: **Name** `lab-privatelink-fn-sg`, **Description** `Lab scheduler function`, the default VPC, no inbound rules → **Create**."
+        },
+        {
+          "text": "Create `lab-privatelink-endpoint-sg`. For the source, type `lab-privatelink-fn-sg` and pick it.",
+          "fields": [
+            { "field": "Description", "value": "HTTPS from the lab function" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Inbound rule — Type", "value": "HTTPS" },
+            { "field": "Inbound rule — Source", "value": "Custom → lab-privatelink-fn-sg" }
+          ]
+        }
+      ],
+      "verify": "Both parameters exist; `lab-privatelink-endpoint-sg` allows TCP 443 from `lab-privatelink-fn-sg`."
+    },
+    {
+      "id": "function",
+      "title": "Create a function inside the VPC and watch it time out",
+      "goal": "Create `lab-privatelink-scheduler` in the default VPC's subnets and see the SSM call fail.",
+      "why": "A Lambda function attached to a VPC uses network interfaces in your subnets without public IPs, so it can't reach public AWS endpoints such as `ssm.us-east-1.amazonaws.com`, even in a public subnet. The options are a NAT gateway (internet egress, billed per hour and per GB), a **gateway endpoint** (only S3 and DynamoDB, free) or an **interface endpoint** (most services, via PrivateLink).",
+      "steps": [
+        {
+          "text": "Create the role `lab-privatelink-fn-role` for **Lambda** with `AWSLambdaVPCAccessExecutionRole` and an inline policy `lab-privatelink-read` (replace the placeholder with your 12-digit account ID).",
+          "code": {
+            "language": "json",
+            "title": "lab-privatelink-read",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ReadLabParameters\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"ssm:GetParameter\",\n      \"Resource\": \"arn:aws:ssm:us-east-1:REPLACE_WITH_ACCOUNT_ID:parameter/lab-privatelink/*\"\n    }\n  ]\n}"
+          },
+          "callout": { "kind": "warning", "text": "A new role can take ~10 seconds to be usable." }
+        },
+        {
+          "text": "Open **Lambda** → **Create function** → **Author from scratch** with these values (VPC settings are under **Additional configurations** → **Enable VPC**), then **Create function**.",
+          "fields": [
+            { "field": "Function name", "value": "lab-privatelink-scheduler" },
+            { "field": "Runtime", "value": "Python 3.14 (or the newest Python 3 listed)" },
+            { "field": "Architecture", "value": "arm64" },
+            {
+              "field": "Execution role",
+              "value": "Use an existing role → lab-privatelink-fn-role"
+            },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Subnets", "value": "The default subnets in us-east-1a and us-east-1b" },
+            { "field": "Security groups", "value": "lab-privatelink-fn-sg" }
+          ]
+        },
+        {
+          "text": "Set **Configuration** → **General configuration** → **Timeout** to `15` seconds. Replace the code with this and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import socket\n\nimport boto3\nfrom botocore.config import Config\n\nHOST = \"ssm.us-east-1.amazonaws.com\"\nSSM = boto3.client(\"ssm\", region_name=\"us-east-1\",\n                   config=Config(connect_timeout=3, read_timeout=3, retries={\"total_max_attempts\": 1}))\n\n\ndef lambda_handler(event, context):\n    name = event.get(\"name\", \"/lab-privatelink/allowed/opening-hours\")\n    resolved = sorted({info[4][0] for info in socket.getaddrinfo(HOST, 443, proto=socket.IPPROTO_TCP)})\n    try:\n        value = SSM.get_parameter(Name=name)[\"Parameter\"][\"Value\"]\n        return {\"host\": HOST, \"resolvesTo\": resolved, \"parameter\": name, \"value\": value}\n    except Exception as error:  # show the network or permission error to the learner\n        return {\"host\": HOST, \"resolvesTo\": resolved, \"parameter\": name,\n                \"error\": f\"{type(error).__name__}: {error}\"}\n"
+          }
+        },
+        { "text": "Create an empty test event `read` (`{}`) and choose **Test**." }
+      ],
+      "verify": "The response shows `resolvesTo` with public IP addresses (not `172.31.x.x`) and an `error` like `ConnectTimeoutError: Connect timeout on endpoint URL: \"https://ssm.us-east-1.amazonaws.com/\"`."
+    },
+    {
+      "id": "endpoint",
+      "title": "Create the interface endpoint",
+      "goal": "Create `lab-privatelink-ssm` for `com.amazonaws.us-east-1.ssm` in two subnets with private DNS.",
+      "why": "**Private DNS** makes the service's normal host name resolve to the endpoint's private IPs inside the VPC, so the SDK needs no code change. Traffic stays on the AWS network. Interface endpoints are billed per AZ per hour plus per GB processed, so create them only in the AZs you use.",
+      "steps": [
+        { "text": "Open **VPC** → **Endpoints** → **Create endpoint**." },
+        {
+          "text": "Enter these values and choose **Create endpoint**.",
+          "fields": [
+            { "field": "Name tag", "value": "lab-privatelink-ssm" },
+            { "field": "Type", "value": "AWS services" },
+            { "field": "Services", "value": "com.amazonaws.us-east-1.ssm (Type Interface)" },
+            { "field": "VPC", "value": "The default VPC" },
+            { "field": "Enable DNS name", "value": "Selected (under Additional settings)" },
+            { "field": "Subnets", "value": "us-east-1a and us-east-1b (their default subnets)" },
+            { "field": "Security groups", "value": "lab-privatelink-endpoint-sg (only)" },
+            { "field": "Policy", "value": "Full access" }
+          ]
+        },
+        { "text": "Wait until **Status** is `Available` (about 2 minutes), then run `read` again." }
+      ],
+      "verify": "The endpoint shows two network interfaces with private IPs and **Private DNS names enabled** `Yes`. `read` now returns `resolvesTo` with `172.31.x.x` addresses (the endpoint's interfaces) and `\"value\": \"Mon-Fri 08:00-18:00\"`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: an endpoint policy",
+      "goal": "Limit the endpoint to `/lab-privatelink/allowed/*` and see a permitted-by-IAM read denied at the endpoint.",
+      "why": "An **endpoint policy** is a resource policy on the endpoint: requests through it must be allowed by both the caller's IAM policy and the endpoint policy. It's used to stop data leaving through an endpoint to other accounts' resources, or to limit which actions are possible from inside a VPC. Service resource policies can also require `aws:SourceVpce`.",
+      "steps": [
+        {
+          "text": "Open the endpoint → **Policy** → **Edit policy** → **Custom**, paste this (replace the placeholder with your account ID) and **Save**.",
+          "code": {
+            "language": "json",
+            "title": "Endpoint policy",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"OnlyAllowedParameters\",\n      \"Effect\": \"Allow\",\n      \"Principal\": \"*\",\n      \"Action\": \"ssm:GetParameter\",\n      \"Resource\": \"arn:aws:ssm:us-east-1:REPLACE_WITH_ACCOUNT_ID:parameter/lab-privatelink/allowed/*\"\n    }\n  ]\n}"
+          }
+        },
+        { "text": "Wait a minute and run `read` (the allowed parameter)." },
+        {
+          "text": "Create the test event `rota` and run it.",
+          "code": {
+            "language": "json",
+            "title": "rota",
+            "content": "{\n  \"name\": \"/lab-privatelink/secret-area/staff-rota\"\n}"
+          }
+        },
+        {
+          "text": "Finally remove the HTTPS rule from `lab-privatelink-endpoint-sg`, wait a minute, run `read` again, and add the rule back."
+        }
+      ],
+      "verify": "`read` still returns the opening hours. `rota` returns an `error` with `AccessDeniedException ... because no VPC endpoint policy allows the ssm:GetParameter action`, although the function's IAM policy allows `/lab-privatelink/*`. Without the security group rule, `read` times out again."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "Resources aren't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "After creating the endpoint, `resolvesTo` still shows public IPs.",
+      "cause": "Private DNS isn't enabled, or the VPC's DNS hostnames/resolution are off, or the endpoint isn't `Available` yet.",
+      "fix": "Edit the endpoint and turn on **Enable private DNS names**; check the VPC's **DNS hostnames** and **DNS resolution** are `Enabled`; wait for `Available`."
+    },
+    {
+      "symptom": "Private IPs resolve but the call still times out.",
+      "cause": "The endpoint's security group doesn't allow 443 from the function's security group.",
+      "fix": "Allow **HTTPS** from `lab-privatelink-fn-sg` in `lab-privatelink-endpoint-sg`, and make sure the endpoint uses that group."
+    },
+    {
+      "symptom": "Creating the function fails with an error about creating network interfaces.",
+      "cause": "The role lacks `AWSLambdaVPCAccessExecutionRole` or isn't usable yet.",
+      "fix": "Attach the policy, wait ~10 seconds and create the function again."
+    },
+    {
+      "symptom": "`AccessDeniedException` without any endpoint policy.",
+      "cause": "The function's IAM policy has the wrong account ID or path.",
+      "fix": "Paste `lab-privatelink-read` again with your account ID."
+    },
+    {
+      "symptom": "Saving a policy fails with a JSON error.",
+      "cause": "The pasted JSON was changed.",
+      "fix": "Paste it again and replace only the placeholder."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**VPC** → **Endpoints**: select `lab-privatelink-ssm` → **Actions** → **Delete VPC endpoints** and confirm."
+    },
+    {
+      "text": "**Lambda**: delete `lab-privatelink-scheduler`. **CloudWatch** → **Log groups**: delete `/aws/lambda/lab-privatelink-scheduler`."
+    },
+    { "text": "**Parameter Store**: delete the two `/lab-privatelink/` parameters." },
+    { "text": "**IAM** → **Roles**: delete `lab-privatelink-fn-role`." },
+    {
+      "text": "When the function's network interfaces are released (**EC2** → **Network Interfaces** shows none using `lab-privatelink-fn-sg`, which can take several minutes), delete `lab-privatelink-endpoint-sg`, then `lab-privatelink-fn-sg`."
+    },
+    {
+      "text": "Search for `lab-privatelink` in VPC endpoints, EC2 security groups, Lambda, Parameter Store, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "Interface VPC endpoint",
+      "usage": "1 endpoint in 2 AZs for about 1 hour, a few KB processed",
+      "freeTier": false,
+      "cost": "**About $0.02 per hour** ($0.01 per AZ-hour)"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    },
+    {
+      "service": "Parameter Store (standard)",
+      "usage": "2 parameters",
+      "freeTier": true,
+      "cost": "$0.00"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "A Lambda function in private subnets must call Secrets Manager without internet access. What do you add?",
+      "answer": "An interface VPC endpoint for Secrets Manager with private DNS, and a security group allowing 443 from the function."
+    },
+    {
+      "question": "Which two services have free gateway endpoints, and how are they reached?",
+      "answer": "Amazon S3 and DynamoDB; through a route-table entry (prefix list) rather than network interfaces."
+    },
+    {
+      "question": "Requests through an endpoint are denied although the caller's IAM policy allows them. Why?",
+      "answer": "The endpoint policy must also allow the action and resource; both are evaluated."
+    },
+    {
+      "question": "How can an S3 bucket accept requests only if they come through your VPC endpoint?",
+      "answer": "A bucket policy that denies requests unless `aws:SourceVpce` equals the endpoint ID."
+    },
+    {
+      "question": "How would you expose your own internal API to another company's VPC privately, without peering?",
+      "answer": "Put it behind a Network Load Balancer, create a VPC endpoint service (PrivateLink), and let them create an interface endpoint to it."
+    }
+  ],
+  "extensions": [
+    "Create an interface endpoint for `bedrock-runtime` and call a model from a function with no internet access.",
+    "Replace the interface endpoint with a NAT gateway and compare the cost per hour and per GB (delete it right after).",
+    "Add `\"Condition\": {\"StringEquals\": {\"aws:PrincipalAccount\": \"<your account>\"}}` to the endpoint policy so only your account's principals can use it."
+  ]
+}

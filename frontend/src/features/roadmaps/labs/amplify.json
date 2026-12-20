@@ -1,0 +1,258 @@
+{
+  "service": "amplify",
+  "title": "AWS Amplify Hosting — A website with main and staging environments, access control and rewrites",
+  "level": "intermediate",
+  "durationMinutes": 45,
+  "estimatedCost": "$0.00 (a few KB hosted and served, inside the free tier)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A pizzeria wants its website on a global CDN with HTTPS, a public `main` site and a password-protected `staging` site for the owner to check new menus. You'll host it with Amplify Hosting by uploading zips (no Git repository needed), add a second environment, protect it with a password, add a redirect for an old URL, and then upload a badly packed zip to see what visitors get.",
+    "learn": [
+      "Know Amplify Hosting: apps, branches (environments), builds and the CDN",
+      "Deploy a static site without Git by uploading a zip",
+      "Create a second environment with its own URL",
+      "Password-protect an environment with access control",
+      "Add redirects and rewrites",
+      "Know Git-based branch deployments, pull-request previews and custom domains"
+    ],
+    "services": [
+      { "name": "AWS Amplify Hosting", "role": "Hosts the site with one URL per environment" },
+      {
+        "name": "Amazon CloudFront (managed by Amplify)",
+        "role": "Serves the site over HTTPS from edge locations"
+      }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/amplify/architecture.png",
+      "alt": "You upload zips to the lab-amplify-pizzeria app; the main environment is public at main.<app>.amplifyapp.com and staging is password-protected; visitors reach both through Amplify's CDN; a zip with the site in a subfolder serves 404."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(upload zips)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "app",
+        "label": "lab-amplify-pizzeria",
+        "icon": "amplify",
+        "diagramIcon": "aws.mobile.Amplify",
+        "group": ["AWS Cloud"]
+      },
+      {
+        "id": "main",
+        "label": "main\n(public)",
+        "icon": "amplify",
+        "diagramIcon": "aws.mobile.Amplify",
+        "group": ["AWS Cloud", "Environments"]
+      },
+      {
+        "id": "staging",
+        "label": "staging\n(password)",
+        "icon": "amplify",
+        "diagramIcon": "aws.mobile.Amplify",
+        "group": ["AWS Cloud", "Environments"]
+      },
+      {
+        "id": "cdn",
+        "label": "Amplify CDN\n(HTTPS)",
+        "icon": "cloudfront",
+        "diagramIcon": "aws.network.CloudFront",
+        "group": ["AWS Cloud"]
+      },
+      { "id": "visitor", "label": "Visitors", "diagramIcon": "onprem.client.Users" }
+    ],
+    "flow": [
+      { "from": "learner", "to": "app", "label": "Deploy zip" },
+      { "from": "app", "to": "main", "label": "Environment" },
+      { "from": "app", "to": "staging", "label": "Environment" },
+      { "from": "visitor", "to": "cdn", "label": "https://main.<app id>.amplifyapp.com" },
+      { "from": "cdn", "to": "visitor", "label": "Nested zip: 404", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to Amplify).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "A text editor and a way to make .zip files on your computer.",
+    "Every resource in this lab is named `lab-amplify` or starts with `lab-amplify-`, so you can find and delete it at the end."
+  ],
+  "tasks": [
+    {
+      "id": "site",
+      "title": "Build the site files",
+      "goal": "Create `index.html` and `menu.html`, and zip them as `main.zip`.",
+      "why": "Amplify serves whatever is at the root of the deployed bundle: `index.html` answers `/`. For apps with a build step (React, Vue, Next.js), Amplify runs the build from an `amplify.yml` and serves the output folder.",
+      "steps": [
+        {
+          "text": "On your computer, create `index.html`.",
+          "code": {
+            "language": "text",
+            "title": "index.html",
+            "content": "<!doctype html>\n<html>\n  <head><meta charset=\"utf-8\"><title>Lab Amplify Pizzeria</title></head>\n  <body>\n    <h1>Lab Amplify Pizzeria</h1>\n    <p>Environment: main</p>\n    <p><a href=\"/menu.html\">See the menu</a></p>\n  </body>\n</html>\n"
+          }
+        },
+        {
+          "text": "Create `menu.html`.",
+          "code": {
+            "language": "text",
+            "title": "menu.html",
+            "content": "<!doctype html>\n<html>\n  <head><meta charset=\"utf-8\"><title>Menu</title></head>\n  <body>\n    <h1>Menu</h1>\n    <ul><li>Margherita 9.50</li><li>Diavola 11.00</li></ul>\n    <p><a href=\"/\">Home</a></p>\n  </body>\n</html>\n"
+          }
+        },
+        { "text": "Select both files (not their folder) and zip them as `main.zip`." }
+      ],
+      "verify": "`main.zip` contains `index.html` and `menu.html` at its top level."
+    },
+    {
+      "id": "deploy-main",
+      "title": "Deploy the main environment",
+      "goal": "Create the app `lab-amplify-pizzeria` with environment `main` from `main.zip`.",
+      "why": "**Deploy without Git** creates an app whose environments are updated by uploading files (or from an S3 bucket). Each environment gets its own HTTPS URL on `amplifyapp.com`, served through a managed CDN; every deployment is atomic and kept in the deployment history.",
+      "steps": [
+        {
+          "text": "Open **AWS Amplify** → **Create new app** (or **Deploy an app**) → **Deploy without Git** → **Next**."
+        },
+        {
+          "text": "Enter **App name** `lab-amplify-pizzeria`, **Branch name** (environment) `main`, choose **Drag and drop**, drop `main.zip` (or **Choose .zip folder**), and **Save and deploy**."
+        },
+        {
+          "text": "When the deployment shows `Deployed`, open the **Domain** link.",
+          "callout": {
+            "kind": "note",
+            "text": "**App ID** — the part after `main.` in the URL, e.g. `d1a2b3c4d5e6f7` in `https://main.d1a2b3c4d5e6f7.amplifyapp.com`."
+          }
+        }
+      ],
+      "verify": "`https://main.<app id>.amplifyapp.com` shows `Lab Amplify Pizzeria` and `Environment: main` with a padlock (HTTPS); the **See the menu** link opens the menu."
+    },
+    {
+      "id": "staging",
+      "title": "Add a password-protected staging environment",
+      "goal": "Create environment `staging` with a new menu, and protect it with a username and password.",
+      "why": "One environment per branch (`main`, `staging`, `feature-x`) lets people check changes on a real URL before they go live. **Access control** adds HTTP basic authentication per environment, so a preview isn't public. With a Git repository, Amplify creates environments per connected branch and can build **pull-request previews** automatically.",
+      "steps": [
+        {
+          "text": "Change `Environment: main` to `Environment: staging` in `index.html` and add `<li>Tartufo 14.00 (new)</li>` to `menu.html`. Zip both as `staging.zip`."
+        },
+        {
+          "text": "In the app, choose **Create new environment** (or **Add branch**), name it `staging`, then **Deploy updates** for it with `staging.zip`."
+        },
+        {
+          "text": "Open **Hosting** → **Access control** (or **App settings** → **Access control**) → **Manage access**. For `staging` choose **Restricted - password required**, enter **Username** `owner` and a password of your choice, and **Save**.",
+          "callout": { "kind": "note", "text": "**Staging password** — the one you just chose." }
+        },
+        {
+          "text": "Open `https://staging.<app id>.amplifyapp.com` in a private window, then open the `main` URL there too."
+        }
+      ],
+      "verify": "The staging URL asks for a username and password, then shows `Environment: staging` and the new Tartufo pizza; the main URL still opens without a password and shows the old menu."
+    },
+    {
+      "id": "redirects",
+      "title": "Redirect an old address",
+      "goal": "Send visitors of the old `/our-pizzas` link to `/menu.html` with a 301 redirect.",
+      "why": "Amplify's **rewrites and redirects** run at the edge: `301`/`302` redirects change the URL in the browser, `200` rewrites serve another file under the same URL (single-page apps use one to send all routes to `index.html`), and `404` rewrites serve a custom error page.",
+      "steps": [
+        {
+          "text": "Open **Hosting** → **Rewrites and redirects** → **Manage redirects** (or **Edit**)."
+        },
+        {
+          "text": "Add a rule and **Save**.",
+          "fields": [
+            { "field": "Source address", "value": "/our-pizzas" },
+            { "field": "Target address", "value": "/menu.html" },
+            { "field": "Type", "value": "Permanent redirect (301)" }
+          ]
+        },
+        { "text": "Open `https://main.<app id>.amplifyapp.com/our-pizzas`." }
+      ],
+      "verify": "The browser ends on `/menu.html` and shows the menu; the address bar changed because it's a 301 redirect."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a zip with a folder inside",
+      "goal": "Deploy a zip whose files sit in a subfolder and see what visitors get, then fix it.",
+      "why": "Zipping the folder instead of its contents puts the site at `/site/index.html`, so `/` has no `index.html`. The deployment itself succeeds, which makes this easy to miss; checking the live URL after each deploy (or a smoke test in a pipeline) catches it. Redeploying a previous good zip is the quick rollback.",
+      "steps": [
+        {
+          "text": "Put `index.html` and `menu.html` (main versions) in a folder named `site` and zip the **folder** as `broken.zip`. Deploy it to `main` (**Deploy updates**)."
+        },
+        { "text": "Open the main URL, then `/site/index.html`." },
+        { "text": "Fix it: deploy `main.zip` to `main` again and reload." }
+      ],
+      "verify": "With `broken.zip`, `/` returns a `404` page while `/site/index.html` shows the site. After redeploying `main.zip`, `/` works again and the deployment history lists all three deployments."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The app isn't listed.",
+      "cause": "Wrong region selected.",
+      "fix": "Select **US East (N. Virginia)** in the region selector at the top right."
+    },
+    {
+      "symptom": "`404` on the home page right after the first deployment.",
+      "cause": "The zip contains a folder instead of the files.",
+      "fix": "Zip `index.html` and `menu.html` themselves and deploy again."
+    },
+    {
+      "symptom": "The staging URL doesn't ask for a password.",
+      "cause": "Access control was set for another environment, or the browser cached credentials.",
+      "fix": "Check **Access control** shows `staging` as restricted; open it in a new private window."
+    },
+    {
+      "symptom": "The redirect doesn't work.",
+      "cause": "The source address has a trailing slash or different case, or the rule order puts another rule first.",
+      "fix": "Use `/our-pizzas` exactly and move the rule to the top."
+    },
+    {
+      "symptom": "Changes don't appear after a deploy.",
+      "cause": "The browser cached the old page.",
+      "fix": "Reload with the cache disabled (Ctrl+F5 / Cmd+Shift+R) or use a private window."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**AWS Amplify** → `lab-amplify-pizzeria` → **App settings** → **General settings** → **Delete app**, type `delete` and confirm. Its environments, deployments and URLs go with it."
+    },
+    { "text": "Search for `lab-amplify` in Amplify to confirm nothing is left." }
+  ],
+  "cost": [
+    {
+      "service": "Amplify Hosting storage",
+      "usage": "A few KB across 3 deployments",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (5 GB), otherwise $0.023 per GB-month"
+    },
+    {
+      "service": "Amplify Hosting data transfer",
+      "usage": "A few page views",
+      "freeTier": true,
+      "cost": "$0.00 within the free tier (15 GB a month), otherwise $0.15 per GB"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "How do you give every Git branch its own preview URL automatically?",
+      "answer": "Connect the repository to Amplify Hosting with branch auto-detection (and pull-request previews); each branch gets its own environment and URL."
+    },
+    {
+      "question": "A staging site must not be public. What Amplify feature do you use?",
+      "answer": "Access control: password-protect that branch/environment with basic authentication."
+    },
+    {
+      "question": "A single-page app shows 404 when users refresh `/orders/42`. What do you add?",
+      "answer": "A 200 rewrite that sends non-file routes to `/index.html`."
+    },
+    {
+      "question": "How do you serve the site on `www.pizzeria.example`?",
+      "answer": "Add a custom domain in Amplify: it issues an ACM certificate and gives you DNS records (automatic with Route 53)."
+    },
+    {
+      "question": "Amplify Hosting or S3 + CloudFront for a team that wants Git-driven builds and previews with minimal setup?",
+      "answer": "Amplify Hosting: managed builds, branch environments, previews and the CDN in one service; S3 + CloudFront gives more control with more setup."
+    }
+  ],
+  "extensions": [
+    "Connect a GitHub repository instead of zips and turn on **pull request previews**.",
+    "Add a custom header (for example `Cache-Control` or a security header) in **Custom headers** and check it in the browser's developer tools.",
+    "Add a **200 rewrite** for a single-page app and test a deep link."
+  ]
+}

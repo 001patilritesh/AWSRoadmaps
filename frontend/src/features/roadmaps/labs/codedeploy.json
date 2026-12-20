@@ -1,0 +1,275 @@
+{
+  "service": "codedeploy",
+  "title": "AWS CodeDeploy — Canary traffic shifting for Lambda with a validation hook and rollback",
+  "level": "intermediate",
+  "durationMinutes": 70,
+  "estimatedCost": "$0.00 (CodeDeploy for Lambda is free; a few Lambda invocations)",
+  "region": "us-east-1",
+  "overview": {
+    "build": "A café's pricing function must change prices safely: new code gets 10% of traffic first, and only if a test passes. You'll publish two versions behind an alias, deploy version 2 with CodeDeploy's canary configuration and an AppSpec that runs a validation hook before any traffic moves, watch the traffic split, and then deploy a broken version 3 that the hook stops before a single customer sees it.",
+    "learn": [
+      "Know CodeDeploy's parts: application, deployment group, deployment configuration, revision",
+      "Write an AppSpec for Lambda (and know the EC2 and ECS AppSpec shapes)",
+      "Shift traffic with canary, linear or all-at-once configurations",
+      "Run lifecycle hooks: BeforeAllowTraffic and AfterAllowTraffic",
+      "Roll back automatically on hook failure or CloudWatch alarms",
+      "Know in-place vs blue/green for EC2"
+    ],
+    "services": [
+      { "name": "AWS CodeDeploy", "role": "Application, deployment group and deployments" },
+      {
+        "name": "AWS Lambda",
+        "role": "The pricing function's versions and `live` alias, and the hook function"
+      },
+      { "name": "AWS IAM", "role": "CodeDeploy's service role and the hook's role" }
+    ]
+  },
+  "architecture": {
+    "image": {
+      "src": "/labs/codedeploy/architecture.png",
+      "alt": "A CodeDeploy deployment runs the BeforeAllowTraffic hook, which invokes the target version, then shifts the live alias 10% to the new version for 5 minutes before moving all traffic; when the hook fails, traffic stays on the current version."
+    },
+    "nodes": [
+      { "id": "learner", "label": "You\n(Create deployment)", "diagramIcon": "onprem.client.User" },
+      {
+        "id": "deploy",
+        "label": "lab-codedeploy-app\n(Canary10Percent5Minutes)",
+        "icon": "codedeploy",
+        "diagramIcon": "aws.devtools.Codedeploy",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "hook",
+        "label": "CodeDeployHook_lab-codedeploy-check",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1"]
+      },
+      {
+        "id": "alias",
+        "label": "lab-codedeploy-prices:live\n(v1 90% / v2 10%)",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1", "Pricing function"]
+      },
+      {
+        "id": "target",
+        "label": "Target version",
+        "icon": "lambda",
+        "group": ["AWS Cloud — us-east-1", "Pricing function"]
+      }
+    ],
+    "flow": [
+      { "from": "learner", "to": "deploy", "label": "AppSpec (current → target)" },
+      { "from": "deploy", "to": "hook", "label": "BeforeAllowTraffic" },
+      { "from": "hook", "to": "target", "label": "Test invoke" },
+      { "from": "deploy", "to": "alias", "label": "Shift traffic 10% → 100%" },
+      { "from": "hook", "to": "deploy", "label": "Failed: no traffic shifted", "kind": "failure" }
+    ]
+  },
+  "prerequisites": [
+    "An AWS account and a user with administrator access (or full access to CodeDeploy, Lambda, IAM and CloudWatch).",
+    "Sign in to the AWS Management Console and select **US East (N. Virginia)** in the region selector at the top right.",
+    "Your 12-digit account ID (account menu at the top right).",
+    "Every resource in this lab is named `lab-codedeploy` or contains it, so you can find and delete them all at the end."
+  ],
+  "tasks": [
+    {
+      "id": "function",
+      "title": "Publish version 1 and 2 of the pricing function",
+      "goal": "Create `lab-codedeploy-prices`, publish version 1, point alias `live` at it, then publish version 2.",
+      "why": "CodeDeploy for Lambda never deploys code itself: it moves an **alias** between two published **versions**, using the alias's weighted routing. Callers always invoke the alias.",
+      "steps": [
+        {
+          "text": "Create the function `lab-codedeploy-prices` (Python 3.14 or the newest Python 3 listed, `arm64`, default execution role) with this code and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "VERSION = \"1\"\nPRICES = {\"1\": 250, \"2\": 260, \"3\": 270}\n\n\ndef lambda_handler(event, context):\n    if VERSION == \"3\":\n        raise RuntimeError(\"Price service unreachable (simulated bug)\")\n    return {\"item\": event.get(\"item\", \"espresso\"), \"cents\": PRICES[VERSION],\n            \"version\": context.function_version}\n"
+          }
+        },
+        {
+          "text": "Choose **Actions** → **Publish new version** → **Publish**. Then **Aliases** → **Create alias**: **Name** `live`, **Version** `1` → **Save**."
+        },
+        {
+          "text": "Go back to the function, change `VERSION = \"1\"` to `VERSION = \"2\"`, **Deploy**, and **Publish new version** (version 2)."
+        }
+      ],
+      "verify": "**Versions** lists `1` and `2`; alias `live` points to version `1` with no additional version."
+    },
+    {
+      "id": "hook",
+      "title": "Create the validation hook",
+      "goal": "Create `CodeDeployHook_lab-codedeploy-check`, which invokes the target version and reports the result to CodeDeploy.",
+      "why": "**Hooks** are Lambda functions CodeDeploy calls during a deployment: `BeforeAllowTraffic` (test the new version before any traffic moves) and `AfterAllowTraffic` (smoke-test once it's live). The hook must report `Succeeded` or `Failed` with `PutLifecycleEventHookExecutionStatus`; a failure (or no answer within an hour) fails the deployment and triggers rollback. The `CodeDeployHook_` prefix matters: the managed CodeDeploy role may only invoke functions with that prefix.",
+      "steps": [
+        {
+          "text": "Create the role `lab-codedeploy-hook-role` for **Lambda** with `AWSLambdaBasicExecutionRole` and this inline policy `lab-codedeploy-hook` (replace the placeholder with your account ID).",
+          "code": {
+            "language": "json",
+            "title": "lab-codedeploy-hook",
+            "content": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ReportToCodeDeploy\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"codedeploy:GetDeployment\", \"codedeploy:PutLifecycleEventHookExecutionStatus\"],\n      \"Resource\": \"*\"\n    },\n    {\n      \"Sid\": \"InvokeTargetVersion\",\n      \"Effect\": \"Allow\",\n      \"Action\": \"lambda:InvokeFunction\",\n      \"Resource\": \"arn:aws:lambda:us-east-1:REPLACE_WITH_ACCOUNT_ID:function:lab-codedeploy-prices:*\"\n    }\n  ]\n}"
+          }
+        },
+        {
+          "text": "Create the function `CodeDeployHook_lab-codedeploy-check` (Python 3.14 or newest, `arm64`, role `lab-codedeploy-hook-role`, **Timeout** 30 seconds) with this code and **Deploy**.",
+          "code": {
+            "language": "python",
+            "title": "lambda_function.py",
+            "content": "import json\n\nimport boto3\n\nCODEDEPLOY = boto3.client(\"codedeploy\")\nLAMBDA = boto3.client(\"lambda\")\n\n\ndef target_version(deployment_id):\n    \"\"\"Read TargetVersion from the deployment's JSON AppSpec.\"\"\"\n    info = CODEDEPLOY.get_deployment(deploymentId=deployment_id)[\"deploymentInfo\"]\n    spec = json.loads(info[\"revision\"][\"appSpecContent\"][\"content\"])\n    resource = next(iter(spec[\"Resources\"][0].values()))\n    return str(resource[\"Properties\"][\"TargetVersion\"])\n\n\ndef lambda_handler(event, context):\n    version = target_version(event[\"DeploymentId\"])\n    response = LAMBDA.invoke(FunctionName=\"lab-codedeploy-prices\", Qualifier=version,\n                             Payload=json.dumps({\"item\": \"espresso\"}))\n    body = json.loads(response[\"Payload\"].read())\n    healthy = \"FunctionError\" not in response and body.get(\"cents\", 0) > 0\n    print(f\"Version {version} answered {body} -> {'healthy' if healthy else 'unhealthy'}\")\n    CODEDEPLOY.put_lifecycle_event_hook_execution_status(\n        deploymentId=event[\"DeploymentId\"],\n        lifecycleEventHookExecutionId=event[\"LifecycleEventHookExecutionId\"],\n        status=\"Succeeded\" if healthy else \"Failed\",\n    )\n"
+          }
+        }
+      ],
+      "verify": "The hook function is deployed with a 30-second timeout and role `lab-codedeploy-hook-role`."
+    },
+    {
+      "id": "app",
+      "title": "Create the CodeDeploy application and deployment group",
+      "goal": "Create `lab-codedeploy-app` (AWS Lambda) with deployment group `lab-codedeploy-dg` using a 10% canary.",
+      "why": "A **deployment group** sets the service role, the **deployment configuration** and rollback settings. Lambda configurations: **Canary** (e.g. 10% for 5 minutes, then 100%), **Linear** (e.g. 10% more every minute) and **AllAtOnce**. ECS uses the same ideas; EC2/on-premises deployments are **in-place** (rolling over instances) or **blue/green** (new instances behind the load balancer).",
+      "steps": [
+        {
+          "text": "Open **IAM** → **Roles** → **Create role** → **AWS service** → **CodeDeploy** → use case **CodeDeploy for Lambda** → **Next** (policy `AWSCodeDeployRoleForLambda`) → name `lab-codedeploy-role` → **Create role**."
+        },
+        {
+          "text": "Open **CodeDeploy** → **Applications** → **Create application**: **Name** `lab-codedeploy-app`, **Compute platform** `AWS Lambda` → **Create application**."
+        },
+        {
+          "text": "Choose **Create deployment group** and enter these values, then **Create deployment group**.",
+          "fields": [
+            { "field": "Deployment group name", "value": "lab-codedeploy-dg" },
+            { "field": "Service role", "value": "lab-codedeploy-role" },
+            {
+              "field": "Deployment configuration",
+              "value": "CodeDeployDefault.LambdaCanary10Percent5Minutes"
+            },
+            { "field": "Rollbacks", "value": "Roll back when a deployment fails (selected)" }
+          ]
+        }
+      ],
+      "verify": "`lab-codedeploy-dg` shows **Deployment configuration** `CodeDeployDefault.LambdaCanary10Percent5Minutes` and **Rollback enabled**."
+    },
+    {
+      "id": "canary",
+      "title": "Deploy version 2 as a canary",
+      "goal": "Create a deployment with a JSON AppSpec from version 1 to 2 and watch the alias split traffic.",
+      "why": "The Lambda **AppSpec** names the function, alias, current and target versions, and the hooks. CodeDeploy runs `BeforeAllowTraffic`, shifts 10% to the target, waits 5 minutes, shifts 100%, then runs `AfterAllowTraffic`. An EC2 `appspec.yml` instead lists `files` to copy and scripts for `ApplicationStop`, `BeforeInstall`, `AfterInstall`, `ApplicationStart` and `ValidateService`.",
+      "steps": [
+        {
+          "text": "In `lab-codedeploy-dg`, choose **Create deployment**. Choose **Use AppSpec editor**, select **JSON**, paste this AppSpec and choose **Create deployment**.",
+          "code": {
+            "language": "json",
+            "title": "AppSpec v1 → v2",
+            "content": "{\n  \"version\": 0.0,\n  \"Resources\": [\n    {\n      \"pricesFunction\": {\n        \"Type\": \"AWS::Lambda::Function\",\n        \"Properties\": {\n          \"Name\": \"lab-codedeploy-prices\",\n          \"Alias\": \"live\",\n          \"CurrentVersion\": \"1\",\n          \"TargetVersion\": \"2\"\n        }\n      }\n    }\n  ],\n  \"Hooks\": [\n    { \"BeforeAllowTraffic\": \"CodeDeployHook_lab-codedeploy-check\" }\n  ]\n}"
+          }
+        },
+        {
+          "text": "While **Traffic shifting progress** shows 10%, open **Lambda** → `lab-codedeploy-prices` → **Aliases** → `live` → **Test** tab and run a test event about 20 times, watching `version`."
+        },
+        {
+          "text": "Wait for the deployment to finish (about 6 minutes), then check the alias and the hook's CloudWatch logs."
+        }
+      ],
+      "verify": "The deployment's events show `BeforeAllowTraffic` `Succeeded`, `AllowTraffic` with 10% then 100%, and **Status** `Succeeded`. During the canary about 1 in 10 tests return `\"version\": \"2\"` with `260` cents; afterwards alias `live` points to version `2` only. The hook log shows `Version 2 answered … -> healthy`."
+    },
+    {
+      "id": "break-it",
+      "title": "Break it on purpose: a version that fails the hook",
+      "goal": "Publish a broken version 3 and deploy it; the hook fails and no traffic moves.",
+      "why": "Testing the target version before `AllowTraffic` means a broken release is stopped with 0% of traffic. Alarm-based rollback (on errors or latency of the alias) protects the later phases, when real traffic is already flowing.",
+      "steps": [
+        {
+          "text": "Set `VERSION = \"3\"` in `lab-codedeploy-prices`, **Deploy**, and **Publish new version** (version 3)."
+        },
+        {
+          "text": "Create a deployment with the same AppSpec but `\"CurrentVersion\": \"2\"` and `\"TargetVersion\": \"3\"`."
+        },
+        {
+          "text": "Watch the deployment, then test the `live` alias a few times and read the hook's newest log."
+        }
+      ],
+      "verify": "`BeforeAllowTraffic` ends `Failed` and the deployment **Status** is `Failed` (rolled back) without ever reaching `AllowTraffic`. Every test of `live` still returns version `2`. The hook log shows `Version 3 answered {'errorMessage': 'Price service unreachable (simulated bug)', …} -> unhealthy`."
+    }
+  ],
+  "troubleshooting": [
+    {
+      "symptom": "The deployment fails at `BeforeAllowTraffic` with `AccessDenied` invoking the hook.",
+      "cause": "The hook's name doesn't start with `CodeDeployHook_`, so `AWSCodeDeployRoleForLambda` can't invoke it.",
+      "fix": "Name the hook function exactly `CodeDeployHook_lab-codedeploy-check` and reference that name in the AppSpec."
+    },
+    {
+      "symptom": "The hook times out or the deployment waits for an hour at `BeforeAllowTraffic`.",
+      "cause": "The hook crashed before calling `PutLifecycleEventHookExecutionStatus` (often an IAM error).",
+      "fix": "Read the hook's CloudWatch logs; check its inline policy and account ID. Stop the deployment, fix, redeploy."
+    },
+    {
+      "symptom": "`The AppSpec file cannot be parsed`.",
+      "cause": "YAML was selected for a JSON AppSpec, or the JSON was changed.",
+      "fix": "Select **JSON** in the AppSpec editor and paste it again."
+    },
+    {
+      "symptom": "`The function version … does not exist` or `alias … is not pointing at the CurrentVersion`.",
+      "cause": "`CurrentVersion` must be what the alias points to now, and both versions must be published.",
+      "fix": "Check **Aliases** → `live` and **Versions**, and use those numbers in the AppSpec."
+    },
+    {
+      "symptom": "Saving the inline policy fails with a JSON error.",
+      "cause": "The pasted JSON was changed.",
+      "fix": "Paste it again and replace only the account ID."
+    }
+  ],
+  "cleanup": [
+    {
+      "text": "**CodeDeploy** → **Applications**: select `lab-codedeploy-app` → **Delete application** (its deployment group goes with it)."
+    },
+    {
+      "text": "**Lambda**: delete `lab-codedeploy-prices` (versions and alias go with it) and `CodeDeployHook_lab-codedeploy-check`."
+    },
+    { "text": "**CloudWatch** → **Log groups**: delete both functions' log groups." },
+    {
+      "text": "**IAM** → **Roles**: delete `lab-codedeploy-role`, `lab-codedeploy-hook-role` and the role starting with `lab-codedeploy-prices-role-`."
+    },
+    {
+      "text": "Search for `lab-codedeploy` in CodeDeploy, Lambda, CloudWatch Logs and IAM to confirm nothing is left."
+    }
+  ],
+  "cost": [
+    {
+      "service": "AWS CodeDeploy (Lambda)",
+      "usage": "2 deployments",
+      "freeTier": true,
+      "cost": "$0.00 — no charge for Lambda and EC2 deployments"
+    },
+    {
+      "service": "AWS Lambda",
+      "usage": "A few dozen invocations",
+      "freeTier": true,
+      "cost": "$0.00 within the always-free tier"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Which Lambda deployment configuration sends 10% of traffic for 5 minutes, then the rest?",
+      "answer": "`CodeDeployDefault.LambdaCanary10Percent5Minutes`."
+    },
+    {
+      "question": "Where do you test a new Lambda version before it receives any traffic?",
+      "answer": "In a `BeforeAllowTraffic` hook function that reports Succeeded/Failed to CodeDeploy."
+    },
+    {
+      "question": "How can a deployment roll back automatically when errors rise after traffic shifts?",
+      "answer": "Attach CloudWatch alarms (e.g. on the alias's Errors) to the deployment group with rollback on alarm."
+    },
+    {
+      "question": "Name the EC2 AppSpec lifecycle hooks you script most often.",
+      "answer": "ApplicationStop, BeforeInstall, AfterInstall, ApplicationStart and ValidateService."
+    },
+    {
+      "question": "In-place or blue/green for EC2: which keeps the old instances untouched until traffic moves?",
+      "answer": "Blue/green: it provisions new instances, shifts the load balancer, then optionally terminates the old ones."
+    }
+  ],
+  "extensions": [
+    "Create a CloudWatch alarm on the `live` alias's `Errors` and add it to the deployment group with **Roll back when alarm thresholds are met**.",
+    "Switch to `CodeDeployDefault.LambdaLinear10PercentEvery1Minute` and compare the timeline.",
+    "Let SAM do all of this with `AutoPublishAlias` and `DeploymentPreference` (see the SAM lab)."
+  ]
+}
