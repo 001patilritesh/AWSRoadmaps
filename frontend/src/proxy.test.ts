@@ -13,10 +13,11 @@ function visit(path: string, { signedIn = false } = {}): Response {
 }
 
 describe("proxy page guard", () => {
-  it("serves the landing page at / to signed-out visitors", () => {
+  it("lets signed-out visitors through at /, where next.config.ts serves the landing page", () => {
     const response = visit("/");
 
-    expect(response.headers.get("x-middleware-rewrite")).toBe(`${ORIGIN}/welcome`);
+    // No rewrite here: behind an HTTPS proxy it would be fetched as an external URL.
+    expect(response.headers.get("x-middleware-rewrite")).toBeNull();
     expect(response.headers.get("location")).toBeNull();
   });
 

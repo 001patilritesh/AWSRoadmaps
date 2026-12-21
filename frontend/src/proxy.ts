@@ -10,8 +10,8 @@ import { ACCESS_COOKIE, SESSION_HINT_COOKIE } from "@/lib/auth/cookie-names";
  * 3. Page guard: signed-out users are sent to /login (except on public pages such as the
  *    email-verification page); signed-in users skip the guest-only pages (/login, /register,
  *    /forgot-password).
- * 4. Landing page: signed-out visitors (and search engines) get the landing page at "/", so the
- *    site's home URL is public; signed-in users get their Home there.
+ * 4. Landing page: "/" is public for signed-out visitors (and search engines), who get the landing
+ *    page there through next.config.ts; signed-in users get their Home.
  */
 
 /** The public landing page (app/(marketing)/welcome), served at "/" when signed out. */
@@ -67,9 +67,10 @@ function handlePage(request: NextRequest): NextResponse {
   const hasSession = request.cookies.has(ACCESS_COOKIE) || request.cookies.has(SESSION_HINT_COOKIE);
   const isPublic = PUBLIC_PAGES.has(pathname);
 
-  if (pathname === "/" && !hasSession) {
-    return NextResponse.rewrite(new URL(LANDING_PAGE, request.url));
-  }
+  // Signed-out visitors at "/" get the landing page through the `beforeFiles` rewrite in
+  // next.config.ts, which Next.js always serves internally. A rewrite from here would carry the
+  // proxy's https://localhost origin and be fetched as an external URL behind Caddy.
+  if (pathname === "/" && !hasSession) return NextResponse.next();
 
   if (!isPublic && !hasSession) {
     const login = new URL("/login", request.url);

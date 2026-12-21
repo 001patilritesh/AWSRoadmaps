@@ -1,5 +1,7 @@
 import type { NextConfig } from "next";
 
+import { ACCESS_COOKIE, SESSION_HINT_COOKIE } from "./src/lib/auth/cookie-names";
+
 // Backend service origins (server-side only). The browser only ever talks to Next.js (BFF):
 // - Bearer-protected resource APIs are forwarded with the rewrites below; src/proxy.ts attaches
 //   the user's access token from its httpOnly cookie.
@@ -24,30 +26,46 @@ const nextConfig: NextConfig = {
     },
   },
   async rewrites() {
-    return [
-      { source: "/api/v1/progress", destination: `${ROADMAPS_SERVICE_URL}/api/v1/progress` },
-      {
-        source: "/api/v1/progress/:path*",
-        destination: `${ROADMAPS_SERVICE_URL}/api/v1/progress/:path*`,
-      },
-      { source: "/api/v1/activity", destination: `${ROADMAPS_SERVICE_URL}/api/v1/activity` },
-      // Each user's own copy of a lab guide (ADR 0012).
-      {
-        source: "/api/v1/lab-notes/:path*",
-        destination: `${ROADMAPS_SERVICE_URL}/api/v1/lab-notes/:path*`,
-      },
-      { source: "/api/v1/users/:path*", destination: `${AUTH_SERVICE_URL}/api/v1/users/:path*` },
-      // Signed-in account APIs on the auth service (Bearer-protected, no tokens in responses).
-      { source: "/api/v1/auth/sessions", destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions` },
-      {
-        source: "/api/v1/auth/sessions/:path*",
-        destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions/:path*`,
-      },
-      {
-        source: "/api/v1/auth/password/change",
-        destination: `${AUTH_SERVICE_URL}/api/v1/auth/password/change`,
-      },
-    ];
+    return {
+      // Signed-out visitors (no session cookies) get the public landing page at "/" (ADR 0015).
+      beforeFiles: [
+        {
+          source: "/",
+          missing: [
+            { type: "cookie", key: ACCESS_COOKIE },
+            { type: "cookie", key: SESSION_HINT_COOKIE },
+          ],
+          destination: "/welcome",
+        },
+      ],
+      afterFiles: [
+        { source: "/api/v1/progress", destination: `${ROADMAPS_SERVICE_URL}/api/v1/progress` },
+        {
+          source: "/api/v1/progress/:path*",
+          destination: `${ROADMAPS_SERVICE_URL}/api/v1/progress/:path*`,
+        },
+        { source: "/api/v1/activity", destination: `${ROADMAPS_SERVICE_URL}/api/v1/activity` },
+        // Each user's own copy of a lab guide (ADR 0012).
+        {
+          source: "/api/v1/lab-notes/:path*",
+          destination: `${ROADMAPS_SERVICE_URL}/api/v1/lab-notes/:path*`,
+        },
+        { source: "/api/v1/users/:path*", destination: `${AUTH_SERVICE_URL}/api/v1/users/:path*` },
+        // Signed-in account APIs on the auth service (Bearer-protected, no tokens in responses).
+        {
+          source: "/api/v1/auth/sessions",
+          destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions`,
+        },
+        {
+          source: "/api/v1/auth/sessions/:path*",
+          destination: `${AUTH_SERVICE_URL}/api/v1/auth/sessions/:path*`,
+        },
+        {
+          source: "/api/v1/auth/password/change",
+          destination: `${AUTH_SERVICE_URL}/api/v1/auth/password/change`,
+        },
+      ],
+    };
   },
 };
 
